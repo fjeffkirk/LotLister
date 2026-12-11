@@ -2,6 +2,7 @@ import type { ExportProfile } from '@prisma/client';
 import prisma from './prisma';
 import { invalidateLotListingPreviews } from './card-listing-flow';
 import {
+  DEFAULT_EXPORT_PROFILE,
   listingProfilePatchIsNoop,
   listingProfileVersion,
   listingProfileView,
@@ -84,7 +85,15 @@ export async function updateLotListingProfile(
 
   const saved = current
     ? await writeExisting(current, parsed.data)
-    : await prisma.exportProfile.create({ data: { lotId: lot.id, ...parsed.data } });
+    : await prisma.exportProfile.create({
+        data: {
+          lotId: lot.id,
+          itemLocationCity: DEFAULT_EXPORT_PROFILE.itemLocationCity,
+          itemLocationState: DEFAULT_EXPORT_PROFILE.itemLocationState,
+          itemLocationZip: DEFAULT_EXPORT_PROFILE.itemLocationZip,
+          ...parsed.data,
+        },
+      });
   if (!saved) {
     const latest = await ownedLot(accountId, lotId);
     const latestView = listingProfileView(latest?.exportProfile ?? null);

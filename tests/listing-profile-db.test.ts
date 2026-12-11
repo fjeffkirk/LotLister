@@ -117,6 +117,9 @@ describe('disposable lot listing profile', () => {
     }, sellerCtx));
     expect(before.saved).toBe(false);
     expect(before.version).toBe('unsaved');
+    expect(before.settings.itemLocationCity).toEqual({ value: 'Castle Hayne', source: 'fallback' });
+    expect(before.settings.itemLocationState).toEqual({ value: 'NC', source: 'fallback' });
+    expect(before.settings.itemLocationZip).toEqual({ value: '28429', source: 'fallback' });
     expect(before.settings.shippingCost).toEqual({ value: 3.99, source: 'fallback' });
     expect(before.settings.handlingTimeDays.source).toBe('fallback');
 

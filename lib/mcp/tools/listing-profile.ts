@@ -31,9 +31,9 @@ const patchProperties = {
   packageWidthIn: { type: 'number', exclusiveMinimum: 0, description: 'Package width in inches.' },
   packageHeightIn: { type: 'number', exclusiveMinimum: 0, description: 'Package height in inches.' },
   packageWeightOz: { type: 'number', exclusiveMinimum: 0, description: 'Package weight in ounces.' },
-  itemLocationCity: { type: 'string', description: 'Ship-from city.' },
-  itemLocationState: { type: 'string', description: 'Ship-from state, for example TX.' },
-  itemLocationZip: { type: 'string', description: 'Ship-from US ZIP code.' },
+  itemLocationCity: { type: 'string', description: 'Ship-from city. Defaults to Castle Hayne.' },
+  itemLocationState: { type: 'string', description: 'Ship-from state. Defaults to NC.' },
+  itemLocationZip: { type: 'string', description: 'Ship-from US ZIP code. Defaults to 28429.' },
   bestOfferEnabled: { type: 'boolean', description: 'Turns Best Offer on or off. Do not send automatic accept or decline prices.' },
 };
 

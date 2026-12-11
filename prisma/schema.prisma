@@ -142,9 +142,9 @@ model ExportProfile {
   bestOfferMinimumPrice    Float? // auto-decline any offer < this amount (optional)
 
   // Location
-  itemLocationCity  String?
-  itemLocationState String?
-  itemLocationZip   String?
+  itemLocationCity  String? @default("Castle Hayne")
+  itemLocationState String? @default("NC")
+  itemLocationZip   String? @default("28429")
 
   // Returns
   returnsAccepted    Boolean @default(true)

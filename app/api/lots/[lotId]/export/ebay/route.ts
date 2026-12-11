@@ -3,47 +3,11 @@ import prisma from '../../../../../../lib/prisma';
 import { generateEbayCSV } from '../../../../../../lib/export-csv';
 import { format } from 'date-fns';
 import { getUserEmail } from '../../../../../../lib/auth';
+import { DEFAULT_EXPORT_PROFILE } from '../../../../../../lib/export-profile';
 
 interface RouteParams {
   params: Promise<{ lotId: string }>;
 }
-
-// Default export profile values
-const DEFAULT_EXPORT_PROFILE = {
-  templateName: '7 Day Auction',
-  ebayCategory: '261328',
-  storeCategory: '0',
-  listingType: 'Auction',
-  startPriceDefault: 4.99,
-  buyItNowPrice: null,
-  durationDays: 7,
-  scheduleMode: 'Scheduled',
-  scheduleDate: null,
-  scheduleTime: null,
-  staggerEnabled: true,
-  staggerIntervalSeconds: 15,
-  shippingService: 'USPS Ground Advantage',
-  handlingTimeDays: 3,
-  freeShipping: false,
-  shippingCost: 3.99,
-  eachAdditionalItemCost: 1.49,
-  packageWeightOz: 4,
-  packageLengthIn: 7,
-  packageWidthIn: 5,
-  packageHeightIn: 2,
-  immediatePayment: false,
-  bestOfferEnabled: false,
-  bestOfferAutoAcceptPrice: null,
-  bestOfferMinimumPrice: null,
-  itemLocationCity: null,
-  itemLocationState: null,
-  itemLocationZip: null,
-  returnsAccepted: true,
-  returnWindowDays: 14,
-  refundMethod: 'Money Back',
-  shippingCostPaidBy: 'Seller',
-  salesTaxEnabled: false,
-};
 
 // GET /api/lots/[lotId]/export/ebay - Export eBay File Exchange CSV
 export async function GET(

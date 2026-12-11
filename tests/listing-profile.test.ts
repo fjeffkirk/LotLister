@@ -115,6 +115,9 @@ describe('listing profile patch', () => {
     expect(fallback.saved).toBe(false);
     expect(fallback.version).toBe(UNSAVED_LISTING_PROFILE_VERSION);
     expect(fallback.settings.listingType).toEqual({ value: 'Auction', source: 'fallback' });
+    expect(fallback.settings.itemLocationCity).toEqual({ value: 'Castle Hayne', source: 'fallback' });
+    expect(fallback.settings.itemLocationState).toEqual({ value: 'NC', source: 'fallback' });
+    expect(fallback.settings.itemLocationZip).toEqual({ value: '28429', source: 'fallback' });
     expect(fallback.settings.shippingCost.source).toBe('fallback');
     expect(fallback.settings.bestOfferAutoAcceptPrice).toEqual({ value: null, source: 'fallback' });
 
