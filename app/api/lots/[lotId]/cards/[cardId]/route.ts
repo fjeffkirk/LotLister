@@ -3,6 +3,7 @@ import prisma from '../../../../../../lib/prisma';
 import { updateCardItemSchema } from '../../../../../../lib/validation';
 import { ApiResponse, CardItemWithImages } from '../../../../../../lib/types';
 import { getUserEmail } from '../../../../../../lib/auth';
+import { invalidateCardPreviews } from '../../../../../../lib/card-listing-flow';
 
 interface RouteParams {
   params: Promise<{ lotId: string; cardId: string }>;
@@ -49,6 +50,8 @@ export async function PATCH(
       data: validation.data,
       include: { images: { orderBy: { sortOrder: 'asc' } } },
     });
+
+    await invalidateCardPreviews(lotId, [cardId]);
 
     return NextResponse.json({ success: true, data: card });
   } catch (error) {

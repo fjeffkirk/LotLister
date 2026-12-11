@@ -80,11 +80,10 @@ describe('lot defaults', () => {
     ).toEqual({ year: 1999, brand: 'Topps', grader: 'Professional Sports Authenticator (PSA)', salePrice: 2 });
   });
 
-  it('gives new cards defaults plus a valid raw condition and Base subset', () => {
+  it('leaves sport and condition blank on new cards unless set in lot defaults', () => {
     expect(newCardData({})).toEqual({
       subsetParallel: 'Base',
       conditionType: RAW_CONDITION_TYPE,
-      condition: DEFAULT_RAW_CONDITION,
     });
     const graded = newCardData({ conditionType: GRADED_CONDITION_TYPE, grader: 'x', condition: DEFAULT_RAW_CONDITION, brand: 'Topps' });
     expect(graded).toMatchObject({ conditionType: GRADED_CONDITION_TYPE, grader: 'x', brand: 'Topps' });

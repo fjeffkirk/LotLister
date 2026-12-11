@@ -46,7 +46,13 @@ model CardItem {
   listings    String?
   salePrice   Float?
   listingType String? // Auction or BuyItNow; null follows the lot's ExportProfile.listingType
-  category    String  @default("Baseball")
+  category    String  @default("") // Sport, game, or non-sport genre. Empty until someone picks it.
+  quantity    Int     @default(1) // Fixed-price listings only; auctions always list 1
+  ebayCategoryId String? // Overrides the lot's eBay category for this card
+  itemSpecifics  String? // JSON {"Autographed": ["Yes"], ...}; overrides the item specifics derived from the fields
+  suggestedPrice Float? // Price supported by sold comps; salePrice is what actually lists
+  priceComps     String? // JSON SoldCompEvidence[] behind suggestedPrice
+  reviewNotes    String? // JSON ReviewNotes: fields ChatGPT wrote and fields it was unsure of
   year        Int?
   brand       String?
   setName     String?
@@ -62,7 +68,8 @@ model CardItem {
   grader         String?
   grade          String?
   conditionType  String    @default("Ungraded: Not in original packaging or professionally graded")
-  condition      String    @default("Near Mint or Better")
+  condition      String    @default("") // Empty until someone judges it
+  conditionNotes String? // eBay ConditionDescription: flaws a buyer should know about
   certNo         String?
   description    String? // Custom item description for eBay listing
   psaImport      Boolean   @default(false) // Created via PSA cert import (subset/parallel optional for completion)
@@ -234,6 +241,41 @@ model EbayPricePreviewLine {
 
   @@unique([previewId, itemId, variationSku])
   @@index([previewId, userEmail])
+}
+
+// An exact listing batch ChatGPT prepared for selected cards. Nothing publishes until the seller approves it
+// on the website; any card edit after the preview makes that card's approval invalid.
+model CardListingPreview {
+  id          String    @id
+  userEmail   String
+  lotId       String
+  marketplace String // ebay or etsy
+  status      String // previewed, approved, dismissed
+  items       Json // CardPreviewItem[]: card version, exact payload, blockers
+  approvedAt  DateTime?
+  approvedIds Json? // card ids the seller approved
+  createdAt   DateTime  @default(now())
+  expiresAt   DateTime
+
+  @@index([userEmail, lotId])
+}
+
+// One publish attempt for one card from one approved preview. Unique, so a retry reuses it instead of listing twice.
+model CardListingAttempt {
+  id          String   @id @default(cuid())
+  previewId   String
+  cardId      String
+  marketplace String
+  uuid        String
+  status      String // creating, listed, failed
+  listingId   String?
+  url         String?
+  error       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  @@unique([previewId, cardId])
+  @@index([cardId])
 }
 
 // Shipping, returns, and location used when a Shopify product is listed on eBay. Card lots keep their own ExportProfile.

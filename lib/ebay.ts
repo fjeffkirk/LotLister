@@ -11,6 +11,7 @@
 import { CardImage, CardItem, ExportProfile } from '@prisma/client';
 import prisma from './prisma';
 import { imagePathToEbayPicUrl, isAbsoluteImageUrl } from './imageUrls';
+import { readItemSpecifics } from './card-drafts';
 import { cardListingType, renderDescription } from './card-fields';
 import type { EbayListEvent, EbayListQueueCard } from './list-progress';
 import {
@@ -388,25 +389,94 @@ function cardNeedsHostedImages(card: CardWithImages): boolean {
   return card.images.some((image) => image.originalPath && !isAbsoluteImageUrl(image.originalPath));
 }
 
-interface BuiltItem {
-  xml: string;
+export interface CardListingSummary {
+  title: string;
+  categoryId: string;
+  conditionId: string;
+  conditionDescriptors: string[];
+  conditionNotes: string | null;
+  itemSpecifics: { name: string; values: string[] }[];
+  pictures: string[];
+  format: 'Auction' | 'BuyItNow';
+  price: number;
+  buyItNowPrice: number | null;
+  quantity: number;
+  duration: string;
+  scheduledFor: string | null;
+  location: string;
+  postalCode: string;
+  shipping: { service: string; cost: number; free: boolean; additionalItemCost: number | null; handlingDays: number };
+  returns: { accepted: boolean; days: number | null; paidBy: string; refund: string };
+  bestOffer: boolean;
 }
 
-function buildAddItemXml(
+interface BuiltItem {
+  /** Full AddItem request. */
+  xml: string;
+  /** Contents of <Item>, for VerifyAddItem and a UUID-tagged AddItem. */
+  itemXml: string;
+  summary: CardListingSummary;
+}
+
+/** The card's eBay item specifics: derived from its fields, then overridden by its own itemSpecifics. */
+export function cardItemSpecifics(card: CardWithImages): { name: string; values: string[] }[] {
+  const cardCategory = card.category || '';
+  const graded = isCardGraded(card);
+  const sport = isSportsCategory(cardCategory) ? cardCategory : '';
+  const game = isTcgCategory(cardCategory) ? cardCategory : '';
+  const cardType = isSportsCategory(cardCategory)
+    ? 'Sports Trading Card'
+    : isTcgCategory(cardCategory)
+      ? 'CCG Card'
+      : 'Non-Sport Trading Card';
+  const derived: [string, string | number | null | undefined][] = [
+    ['Sport', sport],
+    ['Game', game],
+    ['Player/Athlete', isSportsCategory(cardCategory) ? card.name : ''],
+    ['Card Name', card.name],
+    ['Season', card.year],
+    ['Year Manufactured', card.year],
+    ['Manufacturer', card.brand],
+    ['Set', card.setName],
+    ['Parallel/Variety', card.subsetParallel],
+    ['Features', card.subsetParallel],
+    ['Team', isSportsCategory(cardCategory) ? card.team : ''],
+    ['Card Number', card.cardNumber],
+    ['Type', cardType],
+    ['Graded', graded ? 'Yes' : 'No'],
+    ['Autographed', 'No'],
+  ];
+  const specifics = new Map<string, { name: string; values: string[] }>();
+  for (const [name, value] of derived) {
+    const text = value === null || value === undefined ? '' : String(value).trim();
+    if (text) specifics.set(name.toLowerCase(), { name, values: [text] });
+  }
+  for (const [name, values] of Object.entries(readItemSpecifics(card))) {
+    if (values.length) specifics.set(name.toLowerCase(), { name, values });
+  }
+  return [...specifics.values()];
+}
+
+export function cardEbayCategoryId(card: CardWithImages, profile: { ebayCategory?: string | null }): string {
+  if (card.ebayCategoryId?.trim()) return card.ebayCategoryId.trim();
+  const cardCategory = card.category || '';
+  return isSportsCategory(cardCategory) ? profile.ebayCategory || '261328' : getCategoryEbayId(cardCategory);
+}
+
+export function buildAddItemXml(
   card: CardWithImages,
   profile: ExportProfile,
   imageBaseUrl: string,
   scheduleIndex: number,
-  clientTzOffsetMinutes: number
+  clientTzOffsetMinutes: number,
+  uuid?: string
 ): BuiltItem | { error: string } {
   const title = generateTitle(card).slice(0, 80);
   const graded = isCardGraded(card);
-  const cardCategory = card.category || '';
-  const ebayCategory = isSportsCategory(cardCategory)
-    ? profile.ebayCategory || '261328'
-    : getCategoryEbayId(cardCategory);
+  const ebayCategory = cardEbayCategoryId(card, profile);
 
   const descriptors: string[] = [];
+  const descriptorLabels: string[] = [];
   if (graded) {
     const gradeId = ebayGradeValueId(card.grade || '');
     if (!gradeId) {
@@ -418,43 +488,23 @@ function buildAddItemXml(
     descriptors.push(
       `<ConditionDescriptor><Name>27502</Name><Value>${gradeId}</Value></ConditionDescriptor>`
     );
+    descriptorLabels.push(`${card.grader || 'Graded'} ${card.grade || ''}`.trim());
     if (card.certNo?.trim()) {
       descriptors.push(
         `<ConditionDescriptor><Name>27503</Name><AdditionalInfo>${xmlEscape(card.certNo.trim())}</AdditionalInfo></ConditionDescriptor>`
       );
+      descriptorLabels.push(`Cert ${card.certNo.trim()}`);
     }
   } else {
     descriptors.push(
       `<ConditionDescriptor><Name>40001</Name><Value>${ebayCardConditionValueId(card.condition || '')}</Value></ConditionDescriptor>`
     );
+    if (card.condition?.trim()) descriptorLabels.push(card.condition.trim());
   }
 
-  const sport = isSportsCategory(cardCategory) ? cardCategory : '';
-  const game = isTcgCategory(cardCategory) ? cardCategory : '';
-  const cardType = isSportsCategory(cardCategory)
-    ? 'Sports Trading Card'
-    : isTcgCategory(cardCategory)
-      ? 'CCG Card'
-      : 'Non-Sport Trading Card';
-
-  const aspects = [
-    aspectXml('Sport', sport),
-    aspectXml('Game', game),
-    aspectXml('Player/Athlete', isSportsCategory(cardCategory) ? card.name : ''),
-    aspectXml('Card Name', card.name),
-    aspectXml('Season', card.year),
-    aspectXml('Year Manufactured', card.year),
-    aspectXml('Manufacturer', card.brand),
-    aspectXml('Set', card.setName),
-    aspectXml('Parallel/Variety', card.subsetParallel),
-    aspectXml('Features', card.subsetParallel),
-    aspectXml('Team', isSportsCategory(cardCategory) ? card.team : ''),
-    aspectXml('Card Number', card.cardNumber),
-    aspectXml('Type', cardType),
-    aspectXml('Graded', graded ? 'Yes' : 'No'),
-    aspectXml('Autographed', 'No'),
-  ]
-    .filter(Boolean)
+  const specifics = cardItemSpecifics(card);
+  const aspects = specifics
+    .map((specific) => `<NameValueList><Name>${xmlEscape(specific.name)}</Name>${specific.values.map((value) => `<Value>${xmlEscape(value)}</Value>`).join('')}</NameValueList>`)
     .join('');
 
   const urls = pictureUrls(card, imageBaseUrl);
@@ -462,7 +512,12 @@ function buildAddItemXml(
     return { error: 'No public https photo URL for this card' };
   }
 
-  const isAuction = cardListingType(card, profile) === 'Auction';
+  const format = cardListingType(card, profile);
+  const isAuction = format === 'Auction';
+  const quantity = isAuction ? 1 : Math.max(1, Math.floor(card.quantity ?? 1));
+  if (isAuction && (card.quantity ?? 1) > 1) {
+    return { error: 'Auctions list exactly 1; switch this card to BuyItNow for quantity above 1' };
+  }
   const startPrice = isAuction
     ? card.salePrice || profile.startPriceDefault
     : card.salePrice;
@@ -514,18 +569,19 @@ function buildAddItemXml(
   }
   const listingDetails = offerPrices.length > 0 ? `<ListingDetails>${offerPrices.join('')}</ListingDetails>` : '';
 
+  const conditionNotes = card.conditionNotes?.trim() || null;
+  const conditionNotesXml = conditionNotes ? `<ConditionDescription>${xmlEscape(conditionNotes)}</ConditionDescription>` : '';
+  const uuidXml = uuid ? `<UUID>${xmlEscape(uuid)}</UUID>` : '';
+
   const description = (renderDescription(card, title) || title).replace(/]]>/g, ']] >');
   const duration = isAuction ? `Days_${profile.durationDays}` : 'GTC';
   const listingType = isAuction ? 'Chinese' : 'FixedPriceItem';
   const returnsAccepted = profile.returnsAccepted ? 'ReturnsAccepted' : 'ReturnsNotAccepted';
   const refund = profile.refundMethod === 'Money Back' ? 'MoneyBack' : 'MoneyBackOrReplacement';
   const paidBy = profile.shippingCostPaidBy === 'Buyer' ? 'Buyer' : 'Seller';
+  const conditionId = graded ? '2750' : '4000';
 
-  const xml = `<?xml version="1.0" encoding="utf-8"?>
-<AddItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <ErrorLanguage>en_US</ErrorLanguage>
-  <WarningLevel>High</WarningLevel>
-  <Item>
+  const itemXml = `<Item>
     <Title>${xmlEscape(title)}</Title>
     <Description><![CDATA[${description}]]></Description>
     <PrimaryCategory><CategoryID>${xmlEscape(ebayCategory)}</CategoryID></PrimaryCategory>
@@ -533,13 +589,15 @@ function buildAddItemXml(
     <Country>US</Country>
     <Currency>USD</Currency>
     <SKU>${xmlEscape(card.id)}</SKU>
-    <ConditionID>${graded ? '2750' : '4000'}</ConditionID>
+    ${uuidXml}
+    <ConditionID>${conditionId}</ConditionID>
+    ${conditionNotesXml}
     <ConditionDescriptors>${descriptors.join('')}</ConditionDescriptors>
     <ItemSpecifics>${aspects}</ItemSpecifics>
     <PictureDetails>${urls.map((url) => `<PictureURL>${xmlEscape(url)}</PictureURL>`).join('')}</PictureDetails>
     <ListingType>${listingType}</ListingType>
     <ListingDuration>${duration}</ListingDuration>
-    <Quantity>1</Quantity>
+    <Quantity>${quantity}</Quantity>
     <StartPrice currencyID="USD">${money(Number(startPrice))}</StartPrice>
     ${buyItNow}
     ${bestOffer}
@@ -568,10 +626,48 @@ function buildAddItemXml(
     </ReturnPolicy>
     ${storeXml}
     <CategoryMappingAllowed>true</CategoryMappingAllowed>
-  </Item>
+  </Item>`;
+
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<AddItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ErrorLanguage>en_US</ErrorLanguage>
+  <WarningLevel>High</WarningLevel>
+  ${itemXml}
 </AddItemRequest>`;
 
-  return { xml };
+  const summary: CardListingSummary = {
+    title,
+    categoryId: ebayCategory,
+    conditionId,
+    conditionDescriptors: descriptorLabels,
+    conditionNotes,
+    itemSpecifics: specifics,
+    pictures: urls,
+    format,
+    price: Number(Number(startPrice).toFixed(2)),
+    buyItNowPrice: isAuction && profile.buyItNowPrice ? Number(profile.buyItNowPrice) : null,
+    quantity,
+    duration,
+    scheduledFor: scheduleRaw ? `${scheduleRaw}.000Z` : null,
+    location,
+    postalCode,
+    shipping: {
+      service: profile.shippingService,
+      cost: free ? 0 : Number(profile.shippingCost),
+      free,
+      additionalItemCost: !free && profile.eachAdditionalItemCost > 0 ? Number(profile.eachAdditionalItemCost) : null,
+      handlingDays: profile.handlingTimeDays,
+    },
+    returns: {
+      accepted: profile.returnsAccepted,
+      days: profile.returnsAccepted ? profile.returnWindowDays : null,
+      paidBy,
+      refund,
+    },
+    bestOffer: bestOfferEnabled,
+  };
+
+  return { xml, itemXml, summary };
 }
 
 export function decodeXml(value: string): string {
@@ -677,6 +773,50 @@ export async function tradingCall(
     cache: 'no-store',
   });
   return { status: response.status, text: await response.text() };
+}
+
+export function parseVerifyAddItemResponse(xml: string): { ok: boolean; errors: string[]; warnings: string[] } {
+  const ack = xml.match(/<Ack>([^<]+)<\/Ack>/)?.[1] ?? '';
+  const errors: string[] = [];
+  const warnings: string[] = [];
+  for (const block of xml.matchAll(/<Errors>([\s\S]*?)<\/Errors>/g)) {
+    const body = block[1];
+    const severity = body.match(/<SeverityCode>([^<]+)<\/SeverityCode>/)?.[1] ?? 'Error';
+    const text = ebayErrorText(body);
+    if (severity === 'Warning') warnings.push(text);
+    else errors.push(text);
+  }
+  const ok = (ack === 'Success' || ack === 'Warning') && errors.length === 0;
+  if (!ok && errors.length === 0) errors.push(`eBay verification failed (Ack: ${ack || 'none'})`);
+  return { ok, errors, warnings };
+}
+
+/** Validates an AddItem payload with eBay Trading VerifyAddItem. Never creates a listing. */
+export async function verifyEbayCardItem(
+  creds: EbayCredentials,
+  accessToken: string,
+  itemXml: string
+): Promise<{ ok: boolean; errors: string[]; warnings: string[] }> {
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<VerifyAddItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ErrorLanguage>en_US</ErrorLanguage>
+  <WarningLevel>High</WarningLevel>
+  ${itemXml}
+</VerifyAddItemRequest>`;
+  const { status, text } = await tradingCall(creds, accessToken, 'VerifyAddItem', xml);
+  if (!text.includes('<Ack>')) {
+    return { ok: false, errors: [`eBay verification request failed (${status})`], warnings: [] };
+  }
+  return parseVerifyAddItemResponse(text);
+}
+
+/** Publishes one card via eBay Trading AddItem. */
+export async function addEbayCardItem(
+  creds: EbayCredentials,
+  accessToken: string,
+  xml: string
+): Promise<{ ok: boolean; itemId?: string; error?: string }> {
+  return addItem(creds, accessToken, xml);
 }
 
 async function addItem(

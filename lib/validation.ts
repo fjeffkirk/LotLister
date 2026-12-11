@@ -42,6 +42,13 @@ export const updateCardItemSchema = z.object({
   condition: z.string().optional(),
   certNo: z.string().nullable().optional(),
   description: z.string().nullable().optional(),
+  conditionNotes: z.string().max(1000, 'Condition notes are limited to 1000 characters').nullable().optional(),
+  quantity: z.number().int().min(1).max(999).optional(),
+  ebayCategoryId: z.string().regex(/^\d{3,9}$/, 'eBay category must be a numeric id').nullable().optional(),
+  itemSpecifics: z.string().max(4000).nullable().optional(),
+  suggestedPrice: z.number().min(0).nullable().optional(),
+  priceComps: z.string().max(20000).nullable().optional(),
+  reviewNotes: z.string().max(8000).nullable().optional(),
   psaImport: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
   /** The website can only approve a ChatGPT-filled card. Only cards_drafts_update sets this back to true. */

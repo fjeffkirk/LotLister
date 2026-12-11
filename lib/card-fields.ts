@@ -184,7 +184,24 @@ export const TEXT_FIELDS = [
   'variation',
   'certNo',
   'description',
+  'conditionNotes',
 ] as const;
+
+export const QUANTITY_MAX = 999;
+
+export function parseQuantity(input: unknown): number | undefined {
+  const text = input === null || input === undefined ? '' : String(input).trim();
+  if (!/^\d+$/.test(text)) return undefined;
+  const quantity = parseInt(text, 10);
+  return quantity >= 1 && quantity <= QUANTITY_MAX ? quantity : undefined;
+}
+
+/** eBay leaf category ids are digits only. Empty clears the override so the lot category applies. */
+export function parseEbayCategoryId(input: unknown): string | null | undefined {
+  const text = input === null || input === undefined ? '' : String(input).trim();
+  if (!text) return null;
+  return /^\d{3,9}$/.test(text) ? text : undefined;
+}
 
 export const SELECT_FIELD_OPTIONS: Record<string, FieldOption[]> = {
   listingType: LISTING_TYPE_FIELD_OPTIONS,
@@ -203,6 +220,8 @@ export function parseFieldValue(field: string, input: unknown): unknown {
   if (field === 'salePrice') return parsePrice(input);
   if (field === 'year') return parseYear(input);
   if (field === 'grade') return parseGrade(input);
+  if (field === 'quantity') return parseQuantity(input);
+  if (field === 'ebayCategoryId') return parseEbayCategoryId(input);
   const text = input === null || input === undefined ? '' : String(input).trim();
   if (field === 'conditionType') return parseConditionType(text) ?? matchOption(CONDITION_TYPE_FIELD_OPTIONS, text);
   if (field in SELECT_FIELD_OPTIONS) {
@@ -267,10 +286,10 @@ function isEmptyValue(value: unknown): boolean {
 
 /** Field values for a brand-new photo-import card: lot defaults plus sensible fallbacks. */
 export function newCardData(defaults: CardDefaults): Record<string, unknown> {
+  // Sport and condition stay empty unless the lot defaults set them, so nobody lists an unjudged card as near mint.
   const data: Record<string, unknown> = {
     subsetParallel: DEFAULT_SUBSET,
     conditionType: RAW_CONDITION_TYPE,
-    condition: DEFAULT_RAW_CONDITION,
   };
   for (const field of DEFAULTABLE_FIELDS) {
     if (!isEmptyValue(defaults[field])) data[field] = defaults[field];

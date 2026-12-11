@@ -1,5 +1,6 @@
 import './account';
 import './lots';
+import './card-listings';
 import './ebay';
 import './ebay-listings';
 import './etsy';

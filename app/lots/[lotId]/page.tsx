@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
+import CardReviewPanel from '../../../components/CardReviewPanel';
 import { LotWithCards, CardItemWithImages } from '../../../lib/types';
 import { isCardComplete as isCardReadyForExport } from '../../../lib/card-completeness';
 import { cardListingType, parseCardDefaults, CardDefaults, COMPLETED_DELETE_DAYS } from '../../../lib/card-fields';
@@ -879,14 +880,15 @@ export default function LotPage() {
           </div>
         )}
 
-        {reviewCount > 0 && (
-          <div className="mb-3 flex items-center gap-2 p-3 bg-amber-500/10 border border-amber-400/30 rounded-xl text-amber-100 text-sm">
-            <AlertIcon className="flex-shrink-0" />
-            <span>
-              ChatGPT filled {reviewCount} {reviewCount === 1 ? 'card' : 'cards'}. {reviewCount === 1 ? 'It is' : 'They are'} not listed or exported until you check each one and click Approve in its Status column.
-            </span>
-          </div>
-        )}
+        <CardReviewPanel
+          lotId={lotId}
+          cards={lot.cardItems}
+          lotListingType={lot.exportProfile?.listingType ?? 'Auction'}
+          highlightPreviewId={typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('preview') : null}
+          onCardsUpdated={fetchLot}
+          onCellChange={handleCellChange}
+          notify={notify}
+        />
 
         {lot.cardItems.length === 0 ? (
           <div className="panel relative overflow-hidden min-h-[60vh] flex items-center justify-center px-6 py-16">

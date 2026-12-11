@@ -1,11 +1,28 @@
 import { z } from 'zod';
 import prisma from '../../prisma';
 import { cardNeedsReview, isCardComplete, missingFieldLabels } from '../../card-completeness';
-import { cardVersion, DRAFT_FIELDS, draftFieldValues, MAX_DRAFT_BATCH } from '../../card-drafts';
+import { cardVersion, DRAFT_FIELDS, draftFieldValues, MAX_DRAFT_BATCH, readReviewNotes, reviewFlags } from '../../card-drafts';
 import { applyDraftUpdates } from '../../card-drafts-server';
+import {
+  CONDITION_FIELD_OPTIONS,
+  CONDITION_TYPE_FIELD_OPTIONS,
+  GRADE_FIELD_OPTIONS,
+  GRADER_FIELD_OPTIONS,
+  LISTING_TYPE_FIELD_OPTIONS,
+  parseCardDefaults,
+} from '../../card-fields';
 import { createPhotoToken, orderCardPhotos, PHOTO_EDGE, type PhotoDetail } from '../../card-photos';
 import { renderCardPhoto } from '../../card-photos-server';
+import { getEbayPublicStatus } from '../../ebay';
+import { getEtsySettingsView } from '../../etsy';
 import { getSessionSecret } from '../../session';
+import { searchRecentSales } from '../../sold-comps';
+import {
+  EBAY_CARD_CATEGORIES,
+  NON_SPORT_CATEGORIES,
+  SPORTS_CATEGORIES,
+  TCG_CATEGORIES,
+} from '../../types';
 import { registerTool } from '../registry';
 import { McpToolResult, type McpContentBlock } from '../results';
 import { CARD_PHOTOS_META_KEY, CARD_PHOTOS_WIDGET_URI } from '../widgets/card-photos';
@@ -49,7 +66,7 @@ registerTool({
 
 registerTool({
   name: 'lots_get',
-  description: 'Read one lot and its cards in row order. Each card has cardId, row, version (pass it back as expectedVersion to cards_drafts_update), editable draft fields, ordered photoIds with front/back sides, photo flags, what is still missing, whether it waits for the seller’s review, and whether it is already listed. Listed cards cannot be edited. Does not change anything.',
+  description: 'Read one lot, its seller defaults/export profile, and its cards in row order. Each card has cardId, row, version (pass as expectedVersion to cards_drafts_update), all editable draft fields (sport, ebayCategoryId, itemSpecifics, condition, conditionNotes, listPrice, suggestedPrice, priceComps, quantity, listingType, etc.), uncertain flags, review flags, ordered photoIds with front/back sides, what is still missing, whether it awaits seller review, and whether it is already listed. Listed cards cannot be edited. Read only.',
   effect: 'read',
   inputSchema: {
     type: 'object',
@@ -69,6 +86,7 @@ registerTool({
     const lot = await prisma.lot.findFirst({
       where: { id: lotId, userEmail: ctx.accountId },
       include: {
+        exportProfile: true,
         _count: { select: { cardItems: true } },
         cardItems: {
           orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
@@ -80,6 +98,7 @@ registerTool({
     });
     if (!lot) throw new Error('Lot not found');
     const start = offset ?? 0;
+    const lotListingType = lot.exportProfile?.listingType ?? 'Auction';
     return {
       id: lot.id,
       name: lot.name,
@@ -87,10 +106,31 @@ registerTool({
       totalCards: lot._count.cardItems,
       offset: start,
       hasMore: start + lot.cardItems.length < lot._count.cardItems,
+      lotDefaults: parseCardDefaults(lot.cardDefaults),
+      exportProfile: lot.exportProfile
+        ? {
+            templateName: lot.exportProfile.templateName,
+            ebayCategory: lot.exportProfile.ebayCategory,
+            listingType: lot.exportProfile.listingType,
+            startPriceDefault: lot.exportProfile.startPriceDefault,
+            durationDays: lot.exportProfile.durationDays,
+            scheduleMode: lot.exportProfile.scheduleMode,
+            freeShipping: lot.exportProfile.freeShipping,
+            shippingService: lot.exportProfile.shippingService,
+            shippingCost: lot.exportProfile.shippingCost,
+            eachAdditionalItemCost: lot.exportProfile.eachAdditionalItemCost,
+            handlingTimeDays: lot.exportProfile.handlingTimeDays,
+            returnsAccepted: lot.exportProfile.returnsAccepted,
+            returnWindowDays: lot.exportProfile.returnWindowDays,
+            shippingCostPaidBy: lot.exportProfile.shippingCostPaidBy,
+            itemLocation: [lot.exportProfile.itemLocationCity, lot.exportProfile.itemLocationState, lot.exportProfile.itemLocationZip].filter(Boolean).join(', '),
+          }
+        : null,
       editableFields: DRAFT_FIELDS,
       cards: lot.cardItems.map((card, index) => {
         const { photos, flags } = orderCardPhotos(card.images);
         const listed = isListed(card);
+        const notes = readReviewNotes(card);
         return {
           cardId: card.id,
           row: start + index + 1,
@@ -101,13 +141,156 @@ registerTool({
           awaitingReview: cardNeedsReview(card) && !listed,
           ready: isCardComplete(card),
           missing: missingFieldLabels(card),
-          category: card.category,
+          flags: reviewFlags(card, lotListingType),
+          uncertain: notes.uncertain,
+          sport: card.category || null,
           fields: draftFieldValues(card),
           photoIds: photos.map((photo) => photo.photoId),
           photos,
           photoFlags: flags,
         };
       }),
+    };
+  },
+});
+
+registerTool({
+  name: 'cards_listing_options_get',
+  description: 'Read-only discovery of valid card sports/categories, eBay card categories, required and recommended card item specifics, typed condition options, graders, grades, listing types, title rules, connected marketplaces, and this account’s saved seller export profile templates (and optional lot profile). Does not change anything.',
+  effect: 'read',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      lotId: { type: 'string', description: 'Optional lot id to also include that lot’s export profile and card defaults.' },
+    },
+    additionalProperties: false,
+  },
+  async handler(ctx, args) {
+    const input = z.object({ lotId: z.string().uuid().optional() }).parse(args ?? {});
+    const [profiles, ebayStatus, etsySettings, lot] = await Promise.all([
+      prisma.exportProfile.findMany({
+        where: { lot: { userEmail: ctx.accountId } },
+        orderBy: { updatedAt: 'desc' },
+        take: 20,
+        include: { lot: { select: { id: true, name: true } } },
+      }),
+      getEbayPublicStatus(ctx.accountId).catch(() => null),
+      getEtsySettingsView(ctx.accountId).catch(() => null),
+      input.lotId
+        ? prisma.lot.findFirst({
+            where: { id: input.lotId, userEmail: ctx.accountId },
+            include: { exportProfile: true },
+          })
+        : Promise.resolve(null),
+    ]);
+
+    return {
+      sportsAndCategories: {
+        sports: SPORTS_CATEGORIES,
+        tcg: TCG_CATEGORIES,
+        nonSport: NON_SPORT_CATEGORIES,
+        note: 'Never default a missing sport to Baseball. Leave sport blank/null if you cannot verify it.',
+      },
+      ebayCategories: EBAY_CARD_CATEGORIES,
+      requiredFields: [
+        'photos', 'title (<= 80 chars)', 'listPrice', 'sport', 'year', 'brand', 'set',
+        'cardNumber', 'player', 'parallel (unless PSA import)', 'graded', 'condition (raw) or grader + grade (graded)', 'description',
+      ],
+      ebayItemSpecifics: {
+        derivedAutomatically: [
+          'Sport (or Game for TCG)', 'Player/Athlete', 'Card Name', 'Season', 'Year Manufactured',
+          'Manufacturer', 'Set', 'Parallel/Variety', 'Features', 'Team', 'Card Number', 'Type', 'Graded', 'Autographed',
+        ],
+        overrideNote: 'Pass itemSpecifics as {"Autographed": "Yes", "Print Run": "99", "League": "MLB"} to add or override specifics.',
+      },
+      conditionTypes: CONDITION_TYPE_FIELD_OPTIONS,
+      rawConditions: CONDITION_FIELD_OPTIONS,
+      graders: GRADER_FIELD_OPTIONS,
+      grades: GRADE_FIELD_OPTIONS,
+      listingTypes: LISTING_TYPE_FIELD_OPTIONS,
+      titleRules: {
+        maxLength: 80,
+        order: 'year, exact set, player, #cardNumber, then most important variation/grade/serial',
+        exactSetRule: 'Never shorten an exact set name (for example, keep "Topps Chrome Update" intact, never shorten to "Topps Chrome").',
+      },
+      savedProfiles: profiles.map((p) => ({
+        lotId: p.lot.id,
+        lotName: p.lot.name,
+        templateName: p.templateName,
+        ebayCategory: p.ebayCategory,
+        listingType: p.listingType,
+        durationDays: p.durationDays,
+        shippingService: p.shippingService,
+        shippingCost: p.shippingCost,
+        freeShipping: p.freeShipping,
+        handlingTimeDays: p.handlingTimeDays,
+        returnsAccepted: p.returnsAccepted,
+        returnWindowDays: p.returnWindowDays,
+        itemLocation: [p.itemLocationCity, p.itemLocationState, p.itemLocationZip].filter(Boolean).join(', '),
+        updatedAt: p.updatedAt.toISOString(),
+      })),
+      lotProfile: lot
+        ? {
+            lotId: lot.id,
+            lotName: lot.name,
+            cardDefaults: parseCardDefaults(lot.cardDefaults),
+            exportProfile: lot.exportProfile,
+          }
+        : null,
+      marketplaces: {
+        ebay: ebayStatus ? { configured: ebayStatus.configured, connected: ebayStatus.connected, ebayUserId: ebayStatus.ebayUserId } : null,
+        etsy: etsySettings
+          ? {
+              configured: etsySettings.configured,
+              connected: etsySettings.connected,
+              shopName: etsySettings.shopName,
+              shippingProfileId: etsySettings.shippingProfileId || null,
+              readinessStateId: etsySettings.readinessStateId || null,
+              returnPolicyId: etsySettings.returnPolicyId || null,
+              taxonomyId: etsySettings.taxonomyId || null,
+            }
+          : null,
+      },
+    };
+  },
+});
+
+registerTool({
+  name: 'cards_comps_search',
+  description: 'Search authorized eBay sold listings (eBay Marketplace Insights) for one card in a lot. Returns only actual sold transactions — never active asks. If eBay sold-price API access is not enabled on this app, returns an empty list with the eBay sold-search URL and a clear message. Read only.',
+  effect: 'read',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      lotId: { type: 'string', description: 'Lot id from lots_list' },
+      cardId: { type: 'string', description: 'cardId from lots_get' },
+    },
+    required: ['lotId', 'cardId'],
+    additionalProperties: false,
+  },
+  async handler(ctx, args) {
+    const input = z.object({ lotId: z.string().uuid(), cardId: z.string().uuid() }).parse(args);
+    const card = await prisma.cardItem.findFirst({
+      where: { id: input.cardId, lotId: input.lotId, lot: { userEmail: ctx.accountId } },
+      include: { images: { orderBy: { sortOrder: 'asc' } } },
+    });
+    if (!card) throw new Error('Card not found in this lot');
+    const result = await searchRecentSales(card);
+    return {
+      cardId: card.id,
+      source: 'ebay_marketplace_insights',
+      authorizedSoldDataAvailable: !result.message,
+      message: result.message ?? null,
+      searchUrl: result.searchUrl,
+      soldComps: result.sales.map((sale) => ({
+        url: sale.url,
+        title: sale.title,
+        soldDate: sale.soldAt ? sale.soldAt.slice(0, 10) : null,
+        price: sale.price,
+        currency: 'USD',
+        status: 'sold',
+        source: 'ebay_marketplace_insights',
+      })),
     };
   },
 });
@@ -206,7 +389,7 @@ registerTool({
       delivery,
       photos: described,
       flags,
-      note: 'Fill only what the photos show. Leave parallel, condition, and price out when you are not sure.',
+      note: 'Fill only what the photos show. Leave sport, parallel, condition, grade, and price blank/uncertain when you cannot verify them.',
     };
     content.push({ type: 'text', text: JSON.stringify(summary, null, 2) });
     content.push(...images);
@@ -236,24 +419,49 @@ registerTool({
   },
 });
 
+const soldCompSchema = {
+  type: 'object',
+  properties: {
+    url: { type: 'string', description: 'Direct https URL to the sold listing.' },
+    title: { type: 'string', description: 'Title of the sold listing.' },
+    soldDate: { type: 'string', description: 'YYYY-MM-DD sold date (not in the future).' },
+    price: { type: 'number', description: 'Sold price in USD.' },
+    currency: { type: 'string', enum: ['USD'] },
+    status: { type: 'string', enum: ['sold'], description: 'Must be "sold". Never attach active/asking listings.' },
+    matchQuality: { type: 'string', enum: ['exact', 'close', 'loose'] },
+    source: { type: 'string', description: 'Data source name, e.g. ebay_marketplace_insights or ebay_sold.' },
+    notes: { type: 'string', description: 'Optional note about the comp.' },
+  },
+  required: ['url', 'title', 'soldDate', 'price', 'status', 'matchQuality'],
+  additionalProperties: false,
+};
+
 const draftPatchProperties = {
-  title: { type: ['string', 'null'], maxLength: 80, description: 'Listing title, 80 characters at most.' },
+  title: { type: ['string', 'null'], maxLength: 80, description: 'Listing title, 80 chars max: year, exact set, player, #number, then variation/grade/serial. Never shorten exact set names like "Topps Chrome Update". Leave out to auto-compose.' },
   player: { type: ['string', 'null'], description: 'Player or character name.' },
   year: { type: ['integer', 'null'], description: 'Four-digit year printed on the card.' },
+  sport: { type: ['string', 'null'], description: 'LotLister sport/category from cards_listing_options_get (e.g. Baseball, Football, Basketball). Never guess Baseball if unsure.' },
   brand: { type: ['string', 'null'] },
-  set: { type: ['string', 'null'] },
+  set: { type: ['string', 'null'], description: 'Exact set name (e.g. "Chrome Update", not shortened to "Chrome").' },
   cardNumber: { type: ['string', 'null'] },
   team: { type: ['string', 'null'] },
   parallel: { type: ['string', 'null'], description: 'Subset or parallel. Leave it out unless the photos make it certain.' },
   variation: { type: ['string', 'null'] },
   attributes: { type: ['string', 'null'], description: 'For example RC, Auto, Patch, or a serial like 12/99.' },
+  itemSpecifics: { type: ['object', 'null'], description: 'Optional eBay item specifics overrides, e.g. {"Autographed": "Yes", "Print Run": "99"}.' },
   description: { type: ['string', 'null'] },
-  graded: { type: 'boolean', description: 'true for a slabbed card.' },
-  grader: { type: ['string', 'null'], description: 'For example PSA, BGS, SGC, CGC.' },
-  grade: { type: ['string', 'null'], description: '1 to 10, halves allowed.' },
+  graded: { type: 'boolean', description: 'true for a slabbed card; false for raw.' },
+  grader: { type: ['string', 'null'], description: 'For example PSA, BGS, SGC, CGC. Only for graded slabs.' },
+  grade: { type: ['string', 'null'], description: '1 to 10, halves allowed. Only for graded slabs.' },
   certNumber: { type: ['string', 'null'] },
-  condition: { type: ['string', 'null'], description: 'Raw cards: Near mint or better, Excellent, Very good, or Poor. null when you cannot judge it from the photos.' },
-  suggestedPrice: { type: ['number', 'null'], description: 'USD. Leave it out unless you have a real basis for it.' },
+  condition: { type: ['string', 'null'], description: 'Raw cards: Near mint or better, Excellent, Very good, or Poor. Leave null when you cannot judge it from the photos.' },
+  conditionNotes: { type: ['string', 'null'], maxLength: 1000, description: 'Visible flaws or surface/corner notes for eBay ConditionDescription.' },
+  ebayCategoryId: { type: ['string', 'null'], description: 'Optional numeric eBay leaf category override (e.g. "261328"). null follows the lot/sport category.' },
+  listingType: { type: ['string', 'null'], enum: ['Auction', 'BuyItNow', null], description: 'Per-card override for listing format. null follows the lot profile.' },
+  quantity: { type: 'integer', minimum: 1, maximum: 999, description: 'Fixed-price quantity (1–999). Auctions must be 1.' },
+  listPrice: { type: ['number', 'null'], description: 'Actual listing price in USD (separate from suggestedPrice). Leave blank unless seller confirmed or explicitly requested.' },
+  suggestedPrice: { type: ['number', 'null'], description: 'Suggested USD price supported by at least one exact or close sold comp in priceComps. Leave null when comps do not support a price.' },
+  priceComps: { type: ['array', 'null'], maxItems: 10, items: soldCompSchema, description: 'Sold-comp evidence backing suggestedPrice. Only status "sold" is allowed.' },
 };
 
 const updatesSchema = z.object({
@@ -262,12 +470,17 @@ const updatesSchema = z.object({
     cardId: z.string().uuid(),
     expectedVersion: z.string().min(10).max(40),
     fields: z.record(z.unknown()).refine((fields) => Object.keys(fields).length > 0, 'fields is empty'),
+    overwrite: z.array(z.string()).max(30).optional(),
+    uncertain: z.array(z.object({
+      field: z.string().min(1).max(40),
+      reason: z.string().min(1).max(300),
+    })).max(20).optional(),
   })).min(1).max(MAX_DRAFT_BATCH),
 });
 
 registerTool({
   name: 'cards_drafts_update',
-  description: `Save draft field edits for up to ${MAX_DRAFT_BATCH} cards in one lot. Send each card’s cardId, the version from lots_get as expectedVersion, and only the fields you are changing; omitted fields, photos, row order, shipping, and listing settings stay as they are. Uses the website’s validation. Each card comes back saved, unchanged, conflict (it changed since you read it), invalid, listed (cannot be edited), or not_found, with its saved values and new version. Saved cards wait for the seller to approve them on the LotLister website. This never lists, exports, or schedules anything.`,
+  description: `Save draft field edits for up to ${MAX_DRAFT_BATCH} cards in one lot. Send each card’s cardId, the version from lots_get as expectedVersion, only the fields you are changing, and any uncertain fields with reasons. Omitted fields, photos, row order, existing manual seller edits, and lot defaults are preserved unless listed in overwrite. Uses the website’s validation and title rules (80 chars max; exact set preserved). suggestedPrice requires exact/close sold comps in priceComps (never active asks). Saved cards wait for the seller to approve them on the LotLister website, and any edit invalidates prior publish previews. Never lists or publishes anything.`,
   effect: 'draft',
   idempotent: true,
   inputSchema: {
@@ -284,6 +497,17 @@ registerTool({
             cardId: { type: 'string' },
             expectedVersion: { type: 'string', description: 'version from lots_get or a previous save' },
             fields: { type: 'object', properties: draftPatchProperties, additionalProperties: false },
+            overwrite: { type: 'array', items: { type: 'string' }, description: 'Field names you explicitly intend to overwrite even if previously filled.' },
+            uncertain: {
+              type: 'array',
+              items: {
+                type: 'object',
+                properties: { field: { type: 'string' }, reason: { type: 'string' } },
+                required: ['field', 'reason'],
+                additionalProperties: false,
+              },
+              description: 'Fields you could not verify from the photos or comps, shown to the seller in the review grid.',
+            },
           },
           required: ['cardId', 'expectedVersion', 'fields'],
           additionalProperties: false,
@@ -299,7 +523,7 @@ registerTool({
     return {
       ...outcome,
       published: false,
-      next: 'The seller reviews these cards on the LotLister website and approves each one before it can be listed.',
+      next: 'The seller reviews flagged fields and prices on the LotLister website and approves selected rows before creating a publish preview.',
     };
   },
 });

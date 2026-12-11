@@ -21,6 +21,13 @@ function card(overrides: Partial<CardItem> = {}): CardItem & { images: CardImage
     salePrice: 12,
     listingType: null,
     category: 'Baseball',
+    quantity: 1,
+    ebayCategoryId: null,
+    itemSpecifics: null,
+    suggestedPrice: null,
+    priceComps: null,
+    reviewNotes: null,
+    conditionNotes: null,
     year: 2023,
     brand: 'Topps',
     setName: 'Chrome',
@@ -53,9 +60,9 @@ function card(overrides: Partial<CardItem> = {}): CardItem & { images: CardImage
 
 describe('draft patches reuse the website validation', () => {
   it('maps draft names to card columns and keeps omitted fields out', () => {
-    const { data, errors } = parseDraftPatch({ player: '  Shohei Ohtani ', set: 'Chrome', year: '2023', cardNumber: 'US1', suggestedPrice: '$12.50' });
+    const { data, errors } = parseDraftPatch({ player: '  Shohei Ohtani ', set: 'Chrome', year: '2023', cardNumber: 'US1', suggestedPrice: '$12.50', listPrice: '$14.00' });
     expect(errors).toEqual([]);
-    expect(data).toEqual({ name: 'Shohei Ohtani', setName: 'Chrome', year: 2023, cardNumber: 'US1', salePrice: 12.5 });
+    expect(data).toEqual({ name: 'Shohei Ohtani', setName: 'Chrome', year: 2023, cardNumber: 'US1', suggestedPrice: 12.5, salePrice: 14 });
   });
 
   it('matches graded details to the grid options', () => {

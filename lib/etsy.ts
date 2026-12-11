@@ -315,6 +315,58 @@ async function imageBytes(image: CardImage): Promise<{ bytes: Buffer; filename: 
   return { bytes, filename, type };
 }
 
+export interface EtsyCardListingSummary {
+  title: string;
+  description: string;
+  taxonomyId: number;
+  price: number;
+  quantity: number;
+  whenMade: string;
+  tags: string[];
+  photos: string[];
+  shippingProfileId: string;
+  readinessStateId: string;
+  returnPolicyId: string | null;
+  weightOz: number | null;
+  dimensionsIn: { length: number; width: number; height: number } | null;
+}
+
+export function buildEtsyCardSummary(
+  card: CardWithImages,
+  profile: ExportProfile | null,
+  settings: { shippingProfileId: string; readinessStateId: string; returnPolicyId: string | null; taxonomyId: number }
+): EtsyCardListingSummary {
+  const title = etsyTitle(generateTitle(card));
+  const baseDescription = plainDescription(renderDescription(card, title), title);
+  const notes = card.conditionNotes?.trim();
+  const description = notes && !baseDescription.includes(notes) ? `${baseDescription}\n\nCondition notes: ${notes}` : baseDescription;
+  const quantity = Math.max(1, Math.floor(card.quantity ?? 1));
+  const tags = etsyTags([card.year, card.brand, card.setName, card.name, card.category, card.grader, 'trading card']);
+  const photos = card.images
+    .slice()
+    .sort((a, b) => a.sortOrder - b.sortOrder)
+    .slice(0, 10)
+    .map((image) => image.originalPath);
+  const hasDimensions = Boolean(profile?.packageLengthIn && profile.packageWidthIn && profile.packageHeightIn);
+  return {
+    title,
+    description,
+    taxonomyId: settings.taxonomyId,
+    price: Number(Number(card.salePrice ?? 0).toFixed(2)),
+    quantity,
+    whenMade: whenMadeFromYear(card.year),
+    tags,
+    photos,
+    shippingProfileId: settings.shippingProfileId,
+    readinessStateId: settings.readinessStateId,
+    returnPolicyId: settings.returnPolicyId,
+    weightOz: profile?.packageWeightOz ?? null,
+    dimensionsIn: hasDimensions
+      ? { length: profile!.packageLengthIn!, width: profile!.packageWidthIn!, height: profile!.packageHeightIn! }
+      : null,
+  };
+}
+
 async function publishCard(
   creds: EtsyCreds,
   accessToken: string,
@@ -324,32 +376,30 @@ async function publishCard(
   settings: { shippingProfileId: string; readinessStateId: string; returnPolicyId: string | null; taxonomyId: number },
   publish: boolean
 ): Promise<{ listingId: string; photosUploaded: number }> {
-  const title = etsyTitle(generateTitle(card));
-  const description = plainDescription(renderDescription(card, title), title);
+  const summary = buildEtsyCardSummary(card, profile, settings);
   const form = new URLSearchParams();
-  form.set('quantity', '1');
-  form.set('title', title);
-  form.set('description', description);
-  form.set('price', Number(card.salePrice).toFixed(2));
+  form.set('quantity', String(summary.quantity));
+  form.set('title', summary.title);
+  form.set('description', summary.description);
+  form.set('price', summary.price.toFixed(2));
   form.set('who_made', 'someone_else');
-  form.set('when_made', whenMadeFromYear(card.year));
-  form.set('taxonomy_id', String(settings.taxonomyId));
-  form.set('shipping_profile_id', settings.shippingProfileId);
-  form.set('readiness_state_id', settings.readinessStateId);
-  if (settings.returnPolicyId) form.set('return_policy_id', settings.returnPolicyId);
+  form.set('when_made', summary.whenMade);
+  form.set('taxonomy_id', String(summary.taxonomyId));
+  form.set('shipping_profile_id', summary.shippingProfileId);
+  form.set('readiness_state_id', summary.readinessStateId);
+  if (summary.returnPolicyId) form.set('return_policy_id', summary.returnPolicyId);
   form.set('type', 'physical');
   form.set('is_supply', 'false');
   form.set('should_auto_renew', publish ? 'true' : 'false');
-  const tags = etsyTags([card.year, card.brand, card.setName, card.name, card.category, card.grader, 'trading card']);
-  if (tags.length) form.set('tags', tags.join(','));
-  if (profile?.packageWeightOz) {
-    form.set('item_weight', String(profile.packageWeightOz));
+  if (summary.tags.length) form.set('tags', summary.tags.join(','));
+  if (summary.weightOz) {
+    form.set('item_weight', String(summary.weightOz));
     form.set('item_weight_unit', 'oz');
   }
-  if (profile?.packageLengthIn && profile.packageWidthIn && profile.packageHeightIn) {
-    form.set('item_length', String(profile.packageLengthIn));
-    form.set('item_width', String(profile.packageWidthIn));
-    form.set('item_height', String(profile.packageHeightIn));
+  if (summary.dimensionsIn) {
+    form.set('item_length', String(summary.dimensionsIn.length));
+    form.set('item_width', String(summary.dimensionsIn.width));
+    form.set('item_height', String(summary.dimensionsIn.height));
     form.set('item_dimensions_unit', 'in');
   }
 
@@ -398,6 +448,33 @@ async function publishCard(
     throw new Error(`${etsyErrorText(published.status, text)} Draft ${listingId} is still in your Etsy shop.`);
   }
   return { listingId, photosUploaded: uploaded };
+}
+
+/** Publishes one approved card to Etsy using the seller's saved shop settings. */
+export async function publishSingleCardOnEtsy(
+  userEmail: string,
+  card: CardWithImages,
+  profile: ExportProfile | null
+): Promise<{ listingId: string; listingUrl: string; photosUploaded: number }> {
+  const { creds, accessToken, shopId } = await getValidEtsyAccessToken(userEmail);
+  const connection = await prisma.etsyConnection.findUnique({ where: { userEmail } });
+  const shippingProfileId = connection?.shippingProfileId?.trim() || '';
+  const readinessStateId = connection?.readinessStateId?.trim() || '';
+  if (!shippingProfileId || !readinessStateId) {
+    throw new Error('Pick your Etsy shipping profile and processing time in Settings before listing on Etsy.');
+  }
+  const settings = {
+    shippingProfileId,
+    readinessStateId,
+    returnPolicyId: connection?.returnPolicyId?.trim() || null,
+    taxonomyId: connection?.taxonomyId || 1054,
+  };
+  const published = await publishCard(creds, accessToken, shopId, card, profile, settings, true);
+  return {
+    listingId: published.listingId,
+    listingUrl: `https://www.etsy.com/listing/${published.listingId}`,
+    photosUploaded: published.photosUploaded,
+  };
 }
 
 export async function createEtsyDraftForCard(userEmail: string, cardId: string): Promise<{

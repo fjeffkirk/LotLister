@@ -1,10 +1,15 @@
 import prisma from './prisma';
-import { cardVersion, changedColumns, draftFieldValues, MAX_DRAFT_BATCH, parseDraftPatch } from './card-drafts';
+import { cardVersion, draftFieldValues, MAX_DRAFT_BATCH, parseDraftPatch, planDraftWrite, reviewFlags } from './card-drafts';
+import { invalidateCardPreviews } from './card-listing-flow';
 
 export interface DraftUpdateInput {
   cardId: string;
   expectedVersion: string;
   fields: Record<string, unknown>;
+  /** Draft fields ChatGPT may replace even though someone else filled them. */
+  overwrite?: string[];
+  /** Fields ChatGPT could not verify from the photos, with why. Replaces the card's previous list. */
+  uncertain?: { field: string; reason: string }[];
 }
 
 export type DraftUpdateStatus = 'saved' | 'unchanged' | 'conflict' | 'invalid' | 'listed' | 'not_found';
@@ -16,6 +21,10 @@ export interface DraftUpdateOutcome {
   needsReview?: boolean;
   fields?: Record<string, unknown>;
   changed?: string[];
+  kept?: { field: string; current: unknown; proposed: unknown }[];
+  titleGenerated?: boolean;
+  flags?: ReturnType<typeof reviewFlags>;
+  warnings?: string[];
   errors?: string[];
 }
 
@@ -37,10 +46,14 @@ export async function applyDraftUpdates(accountId: string, lotId: string, update
   const ids = updates.map((update) => update.cardId);
   if (new Set(ids).size !== ids.length) throw new Error('Each card can appear only once per call');
 
-  const lot = await prisma.lot.findFirst({ where: { id: lotId, userEmail: accountId }, select: { id: true } });
+  const lot = await prisma.lot.findFirst({
+    where: { id: lotId, userEmail: accountId },
+    select: { id: true, exportProfile: { select: { listingType: true } } },
+  });
   if (!lot) throw new Error('Lot not found');
+  const lotListingType = lot.exportProfile?.listingType ?? 'Auction';
 
-  const cards = await prisma.cardItem.findMany({ where: { id: { in: ids }, lotId } });
+  const cards = await prisma.cardItem.findMany({ where: { id: { in: ids }, lotId }, include: { images: true } });
   const byId = new Map(cards.map((card) => [card.id, card]));
   const results: DraftUpdateOutcome[] = [];
 
@@ -54,28 +67,44 @@ export async function applyDraftUpdates(accountId: string, lotId: string, update
       results.push({ cardId: card.id, status: 'listed', errors: ['This card is already listed, so its draft cannot change'] });
       continue;
     }
+    const current = {
+      cardId: card.id,
+      version: cardVersion(card),
+      needsReview: card.needsReview,
+      fields: draftFieldValues(card),
+      flags: reviewFlags(card, lotListingType),
+    };
     const { data, errors } = parseDraftPatch(update.fields);
     if (errors.length) {
-      results.push({ cardId: card.id, status: 'invalid', version: cardVersion(card), errors });
+      results.push({ ...current, status: 'invalid', errors });
       continue;
     }
-    const changed = changedColumns(card as unknown as Record<string, unknown>, data);
-    const current = { cardId: card.id, version: cardVersion(card), needsReview: card.needsReview, fields: draftFieldValues(card) };
+    const plan = planDraftWrite(card as typeof card & Record<string, unknown>, data, {
+      overwrite: update.overwrite,
+      uncertain: update.uncertain,
+      lotListingType,
+    });
+    if (plan.errors.length) {
+      results.push({ ...current, status: 'invalid', kept: plan.kept, errors: plan.errors });
+      continue;
+    }
+    const notesText = JSON.stringify(plan.reviewNotes);
+    const nothingToWrite = Object.keys(plan.write).length === 0 && notesText === (card.reviewNotes ?? JSON.stringify({ aiValues: {}, uncertain: [] }));
     if (update.expectedVersion !== cardVersion(card)) {
-      results.push(changed.length === 0
-        ? { ...current, status: 'unchanged' }
+      results.push(nothingToWrite
+        ? { ...current, status: 'unchanged', kept: plan.kept }
         : { ...current, status: 'conflict', errors: ['This card changed since you read it. Read it again with lots_get and re-check before saving.'] });
       continue;
     }
-    if (changed.length === 0) {
-      results.push({ ...current, status: 'unchanged' });
+    if (nothingToWrite) {
+      results.push({ ...current, status: 'unchanged', kept: plan.kept, warnings: plan.warnings });
       continue;
     }
     const written = await prisma.cardItem.updateMany({
       where: { id: card.id, lotId, updatedAt: card.updatedAt, ebayItemId: null, etsyListingId: null, NOT: { status: 'Exported' } },
-      data: { ...data, needsReview: true },
+      data: { ...plan.write, reviewNotes: notesText, needsReview: true },
     });
-    const saved = await prisma.cardItem.findUnique({ where: { id: card.id } });
+    const saved = await prisma.cardItem.findUnique({ where: { id: card.id }, include: { images: true } });
     if (written.count !== 1 || !saved) {
       results.push({
         cardId: card.id,
@@ -85,13 +114,19 @@ export async function applyDraftUpdates(accountId: string, lotId: string, update
       });
       continue;
     }
+    const changedFields = Object.keys(update.fields).filter((field) => update.fields[field] !== undefined && !plan.kept.some((item) => item.field === field));
+    await invalidateCardPreviews(lotId, [saved.id]);
     results.push({
       cardId: saved.id,
       status: 'saved',
       version: cardVersion(saved),
       needsReview: saved.needsReview,
       fields: draftFieldValues(saved),
-      changed: Object.keys(update.fields).filter((field) => update.fields[field] !== undefined),
+      changed: plan.titleGenerated ? [...changedFields, 'title'] : changedFields,
+      kept: plan.kept,
+      titleGenerated: plan.titleGenerated,
+      flags: reviewFlags(saved, lotListingType),
+      warnings: plan.warnings,
     });
   }
   return { lotId, results };

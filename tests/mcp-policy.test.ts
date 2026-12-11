@@ -108,8 +108,9 @@ describe('LotLister MCP policy', () => {
 
     const listing = await dispatchMcp({ jsonrpc: '2.0', id: 7, method: 'tools/list' }, { accountId: 'seller', scopes: ['lotlister.listings'], clientId: 'chatgpt' });
     const tools = (listing.body?.result as { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] }).tools;
-    expect(tools.map((tool) => tool.name).sort()).toEqual(['ebay_listing_create', 'ebay_listing_defaults_update', 'ebay_listing_preview']);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(['cards_listing_create', 'ebay_listing_create', 'ebay_listing_defaults_update', 'ebay_listing_preview']);
     expect(tools.find((tool) => tool.name === 'ebay_listing_create')?.annotations?.readOnlyHint).toBe(false);
+    expect(tools.find((tool) => tool.name === 'cards_listing_create')?.annotations?.readOnlyHint).toBe(false);
 
     const denied = await dispatchMcp({
       jsonrpc: '2.0',

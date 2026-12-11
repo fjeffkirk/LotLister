@@ -625,7 +625,7 @@ export function parsePsaBrandLine(brandRaw: string): {
  */
 export function mapPsaSportToEbayCategory(raw: string | undefined | null): string {
   if (!raw || !raw.trim()) {
-    return 'Baseball';
+    return '';
   }
 
   const t = raw.trim();
@@ -645,8 +645,6 @@ export function mapPsaSportToEbayCategory(raw: string | undefined | null): strin
     tcg: 'eSports',
     'trading card game': 'eSports',
     'card games': 'eSports',
-    'multi sport': 'Baseball',
-    'multi-sport': 'Baseball',
   };
   if (aliases[lower]) {
     return aliases[lower];
