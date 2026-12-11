@@ -252,6 +252,7 @@ model CardListingPreview {
   marketplace String // ebay or etsy
   status      String // previewed, approved, dismissed
   items       Json // CardPreviewItem[]: card version, exact payload, blockers
+  profileVersion String? // ExportProfile.updatedAt, or "unsaved" when the lot has no saved profile
   approvedAt  DateTime?
   approvedIds Json? // card ids the seller approved
   createdAt   DateTime  @default(now())

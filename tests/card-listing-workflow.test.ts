@@ -331,14 +331,15 @@ describe('MCP scope separation for card workflow tools', () => {
   it('keeps discovery/comps read-only, preview/draft under drafts, and publish under listings', async () => {
     const read = await dispatchMcp({ jsonrpc: '2.0', id: 1, method: 'tools/list' }, { accountId: 'a@b.com', scopes: ['lotlister.read'], clientId: 'chatgpt' });
     const readNames = (read.body?.result as { tools: { name: string }[] }).tools.map((t) => t.name);
-    expect(readNames).toEqual(expect.arrayContaining(['lots_get', 'cards_images_get', 'cards_listing_options_get', 'cards_comps_search']));
+    expect(readNames).toEqual(expect.arrayContaining(['lots_get', 'cards_images_get', 'cards_listing_options_get', 'cards_comps_search', 'lots_listing_profile_get']));
     expect(readNames).not.toContain('cards_drafts_update');
+    expect(readNames).not.toContain('lots_listing_profile_update');
     expect(readNames).not.toContain('cards_listing_preview');
     expect(readNames).not.toContain('cards_listing_create');
 
     const draft = await dispatchMcp({ jsonrpc: '2.0', id: 2, method: 'tools/list' }, { accountId: 'a@b.com', scopes: ['lotlister.read', 'lotlister.drafts'], clientId: 'chatgpt' });
     const draftNames = (draft.body?.result as { tools: { name: string }[] }).tools.map((t) => t.name);
-    expect(draftNames).toEqual(expect.arrayContaining(['cards_drafts_update', 'cards_listing_preview']));
+    expect(draftNames).toEqual(expect.arrayContaining(['cards_drafts_update', 'cards_listing_preview', 'lots_listing_profile_update']));
     expect(draftNames).not.toContain('cards_listing_create');
 
     const listing = await dispatchMcp({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, { accountId: 'a@b.com', scopes: ['lotlister.listings'], clientId: 'chatgpt' });

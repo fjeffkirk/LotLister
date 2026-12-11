@@ -243,6 +243,8 @@ export default function CardReviewPanel({
                     const p = item.payload as Record<string, unknown> | null;
                     const shipping = p?.shipping as { service?: string; cost?: number; free?: boolean; handlingDays?: number } | undefined;
                     const returns = p?.returns as { accepted?: boolean; days?: number | null } | undefined;
+                    const pkg = p?.package as { lengthIn?: number; widthIn?: number; heightIn?: number; weightOz?: number } | undefined;
+                    const shipFrom = p?.shipFrom as { city?: string; state?: string; postalCode?: string } | undefined;
                     const isApproved = preview.approvedIds.includes(item.cardId);
                     return (
                       <tr key={item.cardId} className="align-top">
@@ -271,13 +273,31 @@ export default function CardReviewPanel({
                           {p?.price !== undefined ? `$${Number(p.price).toFixed(2)}` : '—'} · Qty {String(p?.quantity ?? 1)}
                         </td>
                         <td className="py-2 pr-3 text-surface-300">
-                          {shipping
-                            ? `${shipping.free ? 'Free' : `$${Number(shipping.cost ?? 0).toFixed(2)}`} ${shipping.service ?? ''} · ${shipping.handlingDays ?? 1}d handling · ${
-                                returns?.accepted ? `${returns.days ?? 30}d returns` : 'No returns'
-                              }`
-                            : p?.shippingProfileId
-                              ? `Profile ${String(p.shippingProfileId)}`
-                              : '—'}
+                          {shipping ? (
+                            <div>
+                              <div>
+                                {shipping.free ? 'Free shipping' : `$${Number(shipping.cost ?? 0).toFixed(2)}`} {shipping.service ?? ''}
+                                {shipping.handlingDays !== undefined ? ` · ${shipping.handlingDays}d handling` : ''}
+                                {returns ? ` · ${returns.accepted ? `${returns.days ?? 30}d returns` : 'No returns'}` : ''}
+                              </div>
+                              {pkg && (
+                                <div>
+                                  {pkg.lengthIn}×{pkg.widthIn}×{pkg.heightIn} in, {pkg.weightOz} oz
+                                </div>
+                              )}
+                              {shipFrom && (
+                                <div>
+                                  Ships from {[shipFrom.city, shipFrom.state, shipFrom.postalCode].filter(Boolean).join(', ') || 'unknown'}
+                                  {p?.bestOffer !== undefined ? ` · Best Offer ${p.bestOffer ? 'on' : 'off'}` : ''}
+                                  {p?.bestOffer && !p.bestOfferAutoAcceptPrice && !p.bestOfferMinimumPrice ? ', no automatic thresholds' : ''}
+                                </div>
+                              )}
+                            </div>
+                          ) : p?.shippingProfileId ? (
+                            `Profile ${String(p.shippingProfileId)}`
+                          ) : (
+                            '—'
+                          )}
                         </td>
                         <td className="py-2">
                           {item.blockers.length > 0 ? (

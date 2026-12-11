@@ -13,6 +13,7 @@ import {
   SHIPPING_SERVICE_OPTIONS,
   EBAY_CARD_CATEGORIES,
 } from '../lib/types';
+import { DEFAULT_EXPORT_PROFILE } from '../lib/export-profile';
 
 interface ExportSettingsModalProps {
   lotId: string;
@@ -26,41 +27,7 @@ interface ExportSettingsModalProps {
   cards?: CardItemWithImages[];
 }
 
-const DEFAULT_PROFILE: Partial<ExportProfile> = {
-  templateName: '7 Day Auction',
-  ebayCategory: '261328',
-  storeCategory: '0',
-  listingType: 'Auction',
-  startPriceDefault: 4.99,
-  buyItNowPrice: null,
-  durationDays: 7,
-  scheduleMode: 'Scheduled',
-  scheduleDate: null,
-  scheduleTime: null,
-  staggerEnabled: true,
-  staggerIntervalSeconds: 15,
-  shippingService: 'USPS Ground Advantage',
-  handlingTimeDays: 3,
-  freeShipping: false,
-  shippingCost: 3.99,
-  eachAdditionalItemCost: 1.49,
-  packageWeightOz: 4,
-  packageLengthIn: 7,
-  packageWidthIn: 5,
-  packageHeightIn: 2,
-  immediatePayment: false,
-  bestOfferEnabled: false,
-  bestOfferAutoAcceptPrice: null,
-  bestOfferMinimumPrice: null,
-  itemLocationCity: '',
-  itemLocationState: '',
-  itemLocationZip: '',
-  returnsAccepted: true,
-  returnWindowDays: 14,
-  refundMethod: 'Money Back',
-  shippingCostPaidBy: 'Seller',
-  salesTaxEnabled: false,
-};
+const DEFAULT_PROFILE: Partial<ExportProfile> = DEFAULT_EXPORT_PROFILE;
 
 export default function ExportSettingsModal({
   lotId,

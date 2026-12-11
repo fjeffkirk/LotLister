@@ -405,9 +405,21 @@ export interface CardListingSummary {
   scheduledFor: string | null;
   location: string;
   postalCode: string;
-  shipping: { service: string; cost: number; free: boolean; additionalItemCost: number | null; handlingDays: number };
+  shipFrom: { city: string; state: string; postalCode: string };
+  package: { weightOz: number; lengthIn: number; widthIn: number; heightIn: number };
+  shipping: {
+    service: string;
+    serviceCode: string;
+    cost: number;
+    free: boolean;
+    additionalItemCost: number | null;
+    handlingDays: number;
+  };
   returns: { accepted: boolean; days: number | null; paidBy: string; refund: string };
+  /** Best Offer flag actually sent to eBay for this card. Auctions never send it. */
   bestOffer: boolean;
+  bestOfferAutoAcceptPrice: number | null;
+  bestOfferMinimumPrice: number | null;
 }
 
 interface BuiltItem {
@@ -651,8 +663,20 @@ export function buildAddItemXml(
     scheduledFor: scheduleRaw ? `${scheduleRaw}.000Z` : null,
     location,
     postalCode,
+    shipFrom: {
+      city: profile.itemLocationCity?.trim() || '',
+      state: profile.itemLocationState?.trim() || '',
+      postalCode,
+    },
+    package: {
+      weightOz: Number(profile.packageWeightOz),
+      lengthIn: Number(profile.packageLengthIn),
+      widthIn: Number(profile.packageWidthIn),
+      heightIn: Number(profile.packageHeightIn),
+    },
     shipping: {
       service: profile.shippingService,
+      serviceCode: shippingCode,
       cost: free ? 0 : Number(profile.shippingCost),
       free,
       additionalItemCost: !free && profile.eachAdditionalItemCost > 0 ? Number(profile.eachAdditionalItemCost) : null,
@@ -665,6 +689,8 @@ export function buildAddItemXml(
       refund,
     },
     bestOffer: bestOfferEnabled,
+    bestOfferAutoAcceptPrice: bestOfferEnabled && profile.bestOfferAutoAcceptPrice ? Number(profile.bestOfferAutoAcceptPrice) : null,
+    bestOfferMinimumPrice: bestOfferEnabled && profile.bestOfferMinimumPrice ? Number(profile.bestOfferMinimumPrice) : null,
   };
 
   return { xml, itemXml, summary };

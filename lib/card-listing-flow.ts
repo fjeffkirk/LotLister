@@ -20,6 +20,7 @@ import {
   type EtsyCardListingSummary,
 } from './etsy';
 import { ebayScheduleTimestamp, generateTitle } from './export-csv';
+import { DEFAULT_EXPORT_PROFILE, listingProfileVersion } from './export-profile';
 import { isAbsoluteImageUrl } from './imageUrls';
 
 export type CardMarketplace = 'ebay' | 'etsy';
@@ -84,45 +85,13 @@ function cardNeedsHostedImages(card: { images: { originalPath: string }[] }): bo
 }
 
 function defaultProfile(lotId: string): ExportProfile {
-  const now = new Date();
+  const now = new Date(0);
   return {
-    id: 'default',
+    id: 'unsaved',
     lotId,
     createdAt: now,
     updatedAt: now,
-    templateName: '7 Day Auction',
-    ebayCategory: '261328',
-    storeCategory: '0',
-    listingType: 'Auction',
-    startPriceDefault: 4.99,
-    buyItNowPrice: null,
-    durationDays: 7,
-    scheduleMode: 'Immediate',
-    scheduleDate: null,
-    scheduleTime: '18:00',
-    staggerEnabled: true,
-    staggerIntervalSeconds: 15,
-    freeShipping: false,
-    shippingService: 'USPS Ground Advantage',
-    shippingCost: 4.99,
-    eachAdditionalItemCost: 0,
-    handlingTimeDays: 1,
-    packageWeightOz: 4,
-    packageLengthIn: 6,
-    packageWidthIn: 4,
-    packageHeightIn: 1,
-    itemLocationCity: '',
-    itemLocationState: '',
-    itemLocationZip: '',
-    returnsAccepted: true,
-    returnWindowDays: 30,
-    refundMethod: 'Money Back',
-    shippingCostPaidBy: 'Buyer',
-    immediatePayment: false,
-    bestOfferEnabled: false,
-    bestOfferAutoAcceptPrice: null,
-    bestOfferMinimumPrice: null,
-    salesTaxEnabled: false,
+    ...DEFAULT_EXPORT_PROFILE,
   };
 }
 
@@ -273,7 +242,7 @@ export async function previewCardListings(
         blockers.push('At least one photo is required for Etsy');
       }
       const previewSettings = etsySettings ?? { shippingProfileId: '', readinessStateId: '', returnPolicyId: null, taxonomyId: 1054 };
-      payload = buildEtsyCardSummary(card, lot.exportProfile, previewSettings);
+      payload = buildEtsyCardSummary(card, profile, previewSettings);
     }
 
     items.push({
@@ -298,6 +267,7 @@ export async function previewCardListings(
       marketplace,
       status: 'previewed',
       items: items as unknown as object,
+      profileVersion: listingProfileVersion(lot.exportProfile),
       approvedIds: [],
       expiresAt,
     },
@@ -347,6 +317,14 @@ export async function approveCardListingPreview(
   }
   if (preview.status === 'dismissed') {
     throw new Error('This preview was dismissed.');
+  }
+  const lotForApproval = await prisma.lot.findFirst({
+    where: { id: lotId, userEmail: accountId },
+    include: { exportProfile: true },
+  });
+  if (!lotForApproval) throw new Error('Lot not found');
+  if (!preview.profileVersion || preview.profileVersion !== listingProfileVersion(lotForApproval.exportProfile)) {
+    throw new Error('Listing settings changed after this preview. Create a new preview before approving.');
   }
 
   const items = (Array.isArray(preview.items) ? preview.items : []) as unknown as CardPreviewItem[];
@@ -418,6 +396,16 @@ export async function dismissCardListingPreview(accountId: string, lotId: string
 }
 
 /**
+ * A lot export-profile change dismisses every open preview so none can publish the old shipping settings.
+ */
+export async function invalidateLotListingPreviews(lotId: string): Promise<void> {
+  await prisma.cardListingPreview.updateMany({
+    where: { lotId, status: { in: ['previewed', 'approved'] } },
+    data: { status: 'dismissed', approvedAt: null, approvedIds: [] },
+  });
+}
+
+/**
  * Any edit to a card invalidates its publish approval in any open preview for that lot.
  */
 export async function invalidateCardPreviews(lotId: string, cardIds: string[]): Promise<void> {
@@ -485,6 +473,9 @@ export async function publishApprovedCardListings(
     include: { exportProfile: true },
   });
   if (!lot) throw new Error('Lot not found');
+  if (!preview.profileVersion || preview.profileVersion !== listingProfileVersion(lot.exportProfile)) {
+    throw new Error('Listing settings changed after this preview. Create a new preview and have the seller approve it.');
+  }
   const profile = lot.exportProfile ?? defaultProfile(lot.id);
   const imageBaseUrl = options.deps?.imageBaseUrl ?? defaultImageBaseUrl(options.origin);
   const deps = options.deps;
@@ -571,6 +562,17 @@ export async function publishApprovedCardListings(
       });
       continue;
     }
+    const freshProfile = await prisma.exportProfile.findUnique({ where: { lotId: lot.id } });
+    if (listingProfileVersion(freshProfile) !== preview.profileVersion) {
+      results.push({
+        cardId,
+        title,
+        status: 'stale',
+        error: 'Listing settings changed after this preview. Create a new preview and have the seller approve it.',
+      });
+      continue;
+    }
+    const activeProfile = freshProfile ?? profile;
 
     const uuid = existingAttempt?.uuid || randomBytes(16).toString('hex');
     if (existingAttempt) {
@@ -586,7 +588,7 @@ export async function publishApprovedCardListings(
 
     try {
       if (marketplace === 'ebay') {
-        const built = buildAddItemXml(card, profile, imageBaseUrl, i, 0, uuid);
+        const built = buildAddItemXml(card, activeProfile, imageBaseUrl, i, 0, uuid);
         if ('error' in built) throw new Error(built.error);
         const outcome = deps?.addEbay
           ? await deps.addEbay(built.xml, card.id, uuid)
@@ -613,8 +615,8 @@ export async function publishApprovedCardListings(
         results.push({ cardId, title: built.summary.title, status: 'listed', listingId: outcome.itemId, url });
       } else {
         const published = deps?.publishEtsy
-          ? await deps.publishEtsy(card, lot.exportProfile)
-          : await publishSingleCardOnEtsy(accountId, card, lot.exportProfile);
+          ? await deps.publishEtsy(card, activeProfile)
+          : await publishSingleCardOnEtsy(accountId, card, activeProfile);
         await prisma.$transaction([
           prisma.cardListingAttempt.update({
             where: { previewId_cardId: { previewId: preview.id, cardId } },

@@ -4,6 +4,7 @@ import { exportProfileSchema } from '../../../../../lib/validation';
 import { ExportProfile } from '@prisma/client';
 import { ApiResponse } from '../../../../../lib/types';
 import { getUserEmail } from '../../../../../lib/auth';
+import { invalidateLotListingPreviews } from '../../../../../lib/card-listing-flow';
 
 interface RouteParams {
   params: Promise<{ lotId: string }>;
@@ -86,6 +87,8 @@ export async function PUT(
         ...validation.data,
       },
     });
+
+    await invalidateLotListingPreviews(lotId);
 
     return NextResponse.json({ success: true, data: profile });
   } catch (error) {
