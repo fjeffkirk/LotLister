@@ -119,6 +119,7 @@ describe('listing profile patch', () => {
     expect(fallback.settings.itemLocationState).toEqual({ value: 'NC', source: 'fallback' });
     expect(fallback.settings.itemLocationZip).toEqual({ value: '28429', source: 'fallback' });
     expect(fallback.settings.shippingCost.source).toBe('fallback');
+    expect(fallback.settings.scheduleMode).toEqual({ value: 'Immediate', source: 'fallback' });
     expect(fallback.settings.bestOfferAutoAcceptPrice).toEqual({ value: null, source: 'fallback' });
 
     const saved = listingProfileView(profile());
@@ -160,6 +161,15 @@ describe('listing profile patch', () => {
     expect(rejected.errors.join(' ')).toMatch(/Additional-item shipping stays/);
     expect(rejected.errors.join(' ')).toMatch(/Return settings stay/);
     expect(rejected.data).toEqual({});
+  });
+
+  it('prepares manual review without touching actual schedules or permitting a scheduled publish', () => {
+    const patch = parseListingProfilePatch({ scheduleMode: 'Immediate' });
+    expect(patch.errors).toEqual([]);
+    expect(validateMergedListingProfile(profile({ scheduleMode: 'Scheduled' }), patch.data).errors).toEqual([]);
+    expect(validateMergedListingProfile(profile({ scheduleMode: 'Scheduled', scheduleDate: '2030-01-02' }), patch.data).errors).not.toEqual([]);
+    expect(validateMergedListingProfile(profile({ scheduleMode: 'Scheduled', scheduleTime: '12:00' }), patch.data).errors).not.toEqual([]);
+    expect(parseListingProfilePatch({ scheduleMode: 'Scheduled' }).errors).not.toEqual([]);
   });
 
   it('treats an identical patch as a no-op so omitted settings are not rewritten', () => {

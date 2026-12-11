@@ -361,7 +361,7 @@ export default function ExportSettingsModal({
                       {isListMode ? 'Start' : 'Schedule Mode'}
                     </label>
                     <select
-                      value={profile.scheduleMode || 'Scheduled'}
+                      value={profile.scheduleMode || DEFAULT_EXPORT_PROFILE.scheduleMode}
                       onChange={(e) => updateField('scheduleMode', e.target.value)}
                       className="w-full"
                     >

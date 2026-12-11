@@ -116,7 +116,7 @@ model ExportProfile {
 
   // Duration & Schedule
   durationDays           Int     @default(7) // 1, 3, 5, 7, 10
-  scheduleMode           String  @default("Scheduled") // Immediate, Scheduled
+  scheduleMode           String  @default("Immediate") // Immediate, Scheduled
   scheduleDate           String? // ISO date string
   scheduleTime           String? // HH:mm format
   staggerEnabled         Boolean @default(true)

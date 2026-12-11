@@ -24,6 +24,7 @@ registerTool({
 
 const patchProperties = {
   listingType: { type: 'string', enum: ['Auction', 'BuyItNow'], description: 'Lot default format. A card can still override it.' },
+  scheduleMode: { type: 'string', enum: ['Immediate'], description: 'Prepare a manual launch without publishing. Does not change a profile that already has a launch date or time.' },
   freeShipping: { type: 'boolean' },
   shippingService: { type: 'string', enum: [...SHIPPING_SERVICE_OPTIONS], description: 'Carrier and service, for example USPS Ground Advantage.' },
   shippingCost: { type: 'number', minimum: 0, description: 'Buyer shipping charge in USD when freeShipping is false.' },

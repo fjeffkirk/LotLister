@@ -12,7 +12,7 @@ export const DEFAULT_EXPORT_PROFILE: Omit<ExportProfile, 'id' | 'lotId' | 'creat
   startPriceDefault: 4.99,
   buyItNowPrice: null,
   durationDays: 7,
-  scheduleMode: 'Scheduled',
+  scheduleMode: 'Immediate',
   scheduleDate: null,
   scheduleTime: null,
   staggerEnabled: true,
@@ -45,6 +45,7 @@ export const UNSAVED_LISTING_PROFILE_VERSION = 'unsaved';
 /** Fields ChatGPT may change on a card lot's eBay export profile. */
 export const LISTING_PROFILE_PATCH_FIELDS = [
   'listingType',
+  'scheduleMode',
   'freeShipping',
   'shippingService',
   'shippingCost',
@@ -62,6 +63,8 @@ export type ListingProfilePatchField = (typeof LISTING_PROFILE_PATCH_FIELDS)[num
 
 /** Shown on read so ChatGPT can see them, and never written by the listing-profile update. */
 export const LISTING_PROFILE_LOCKED_FIELDS = [
+  'scheduleDate',
+  'scheduleTime',
   'handlingTimeDays',
   'eachAdditionalItemCost',
   'returnsAccepted',
@@ -73,6 +76,8 @@ export const LISTING_PROFILE_LOCKED_FIELDS = [
 ] as const;
 
 const LOCKED_REASONS: Record<string, string> = {
+  scheduleDate: 'Configure a real launch date in Export Settings on the website.',
+  scheduleTime: 'Configure a real launch time in Export Settings on the website.',
   handlingTimeDays: 'Handling time stays as it is. Change it in Export Settings on the website.',
   eachAdditionalItemCost: 'Additional-item shipping stays as it is. Change it in Export Settings on the website.',
   returnsAccepted: 'Return settings stay as they are. Change them in Export Settings on the website.',
@@ -85,6 +90,7 @@ const LOCKED_REASONS: Record<string, string> = {
 
 const patchSchema = z.object({
   listingType: listingTypeSchema.optional(),
+  scheduleMode: z.literal('Immediate').optional(),
   freeShipping: z.boolean().optional(),
   shippingService: z.enum(SHIPPING_SERVICE_OPTIONS).optional(),
   shippingCost: z.number().min(0).optional(),
@@ -184,6 +190,9 @@ export function validateMergedListingProfile(
   current: ExportProfile | null,
   patch: ListingProfilePatch
 ): { data: ListingProfilePatch; errors: string[] } {
+  if (current?.scheduleMode === 'Scheduled' && patch.scheduleMode === 'Immediate' && (current.scheduleDate?.trim() || current.scheduleTime?.trim())) {
+    return { data: patch, errors: ['A launch date or time already exists. Change that schedule in Export Settings on the website.'] };
+  }
   const base = current ?? DEFAULT_EXPORT_PROFILE;
   const merged = { ...base, ...patch };
   const checked = exportProfileSchema.safeParse(merged);

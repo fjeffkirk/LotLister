@@ -245,3 +245,34 @@ describe('disposable lot listing profile', () => {
     expect(images).toBe(1);
   }, 30000);
 });
+
+describe('manual listing and batched review', () => {
+  it('groups lot checks and separates pending seller review from blocking settings', async () => {
+    const { default: prisma } = await import('../lib/prisma');
+    const { dispatchMcp } = await import('../lib/mcp/protocol');
+    await import('../lib/mcp/tools');
+    const accountId = 'batch-review@test.local';
+    const a = await prisma.lot.create({ data: { name: 'Draft lot', userEmail: accountId } });
+    const b = await prisma.lot.create({ data: { name: 'Second lot', userEmail: accountId } });
+    const other = await prisma.lot.create({ data: { name: 'Private lot', userEmail: 'other@test.local' } });
+    await prisma.exportProfile.create({ data: { lotId: a.id, scheduleMode: 'Scheduled', scheduleDate: null, scheduleTime: null } });
+    const context = { accountId, scopes: ['lotlister.read', 'lotlister.drafts'] as ('lotlister.read' | 'lotlister.drafts')[], clientId: 'chatgpt' };
+    const call = async (name: string, args: object) => {
+      const result = await dispatchMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, context);
+      const body = result.body?.result as { isError?: boolean; content: { text: string }[] };
+      return { error: body.isError, data: body.isError ? null : JSON.parse(body.content[0].text) };
+    };
+    const before = (await call('lots_review_preflight', { lotIds: [a.id, b.id], expectedProfile: { scheduleMode: 'Immediate' } })).data;
+    expect(before.lots[0].settingsBlockers).toEqual(expect.arrayContaining([expect.stringMatching(/Scheduled launch/)]));
+    expect(before.lots[1].settingsBlockers).toEqual(['No saved eBay card-lot listing profile']);
+    expect(before.canPublish).toBe(false);
+    const version = (await call('lots_listing_profile_get', { lotId: a.id })).data.version;
+    const after = (await call('lots_listing_profile_update', { lotId: a.id, expectedVersion: version, patch: { scheduleMode: 'Immediate' } })).data;
+    expect(after.status).toBe('saved');
+    expect(after.published).toBe(false);
+    const final = (await call('lots_review_preflight', { lotIds: [a.id], expectedProfile: { scheduleMode: 'Immediate' } })).data;
+    expect(final.lots[0].settingsBlockers).toEqual([]);
+    expect(final.lots[0].profileDifferences).toEqual([]);
+    expect((await call('lots_review_preflight', { lotIds: [a.id, other.id] })).error).toBe(true);
+  });
+});
