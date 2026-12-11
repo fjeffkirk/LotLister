@@ -29,11 +29,13 @@ import 'ag-grid-community/styles/ag-theme-alpine.css';
 import { CardItemWithImages } from '../lib/types';
 import {
   COMPLETENESS_FIELDS,
+  cardNeedsReview,
   firstMissingField,
   isCardComplete,
   isCardGraded,
   isMandatoryFieldEmpty,
   missingFieldLabels,
+  REVIEW_LABEL,
   TITLE_MAX_LENGTH,
 } from '../lib/card-completeness';
 import { CheckIcon, CopyIcon, ImageIcon, PhotosIcon } from './ui/icons';
@@ -82,6 +84,7 @@ interface GridContext {
   toggleTitleLock: (card: CardItemWithImages, rowIndex: number | null) => void;
   lotListingType: string;
   setListingType: (cardId: string, value: string) => void;
+  approveCard: (cardId: string) => void;
 }
 
 const HEADERS: Record<string, string> = {
@@ -198,12 +201,29 @@ function ImageCell(props: ICellRendererParams<CardItemWithImages>) {
   );
 }
 
-/** Ready / Listed / "N to fill" chip; hovering lists the missing fields. */
+/** Ready / Listed / "N to fill" chip; hovering lists the missing fields. ChatGPT-filled rows get an Approve button. */
 function StatusCell(props: ICellRendererParams<CardItemWithImages>) {
   const card = props.data;
   if (!card) return null;
   if (card.ebayItemId) return <span className="chip chip-info">Listed</span>;
   if (card.etsyListingId) return <span className="chip chip-info">Etsy</span>;
+  if (cardNeedsReview(card)) {
+    const context = props.context as GridContext;
+    return (
+      <button
+        type="button"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={(event) => {
+          event.stopPropagation();
+          context.approveCard(card.id);
+        }}
+        className="chip chip-warn hover:brightness-125"
+        title="ChatGPT filled this card. Check every field and photo, then click to approve it for listing."
+      >
+        <CheckIcon size={11} strokeWidth={2.5} /> Approve
+      </button>
+    );
+  }
   const missing = missingFieldLabels(card);
   if (missing.length === 0) {
     return (
@@ -467,6 +487,7 @@ export default function CardGrid({
     toggleTitleLock,
     lotListingType,
     setListingType: (cardId, value) => onCellChangeRef.current(cardId, 'listingType', value),
+    approveCard: (cardId) => onCellChangeRef.current(cardId, 'needsReview', false),
   }).current;
   gridContext.suggestions = mergedSuggestions;
   gridContext.lotListingType = lotListingType;
@@ -568,6 +589,12 @@ export default function CardGrid({
         valueGetter: (params) => (params.data ? (params.data.ebayItemId || params.data.etsyListingId ? -1 : missingFieldLabels(params.data).length) : 0),
         tooltipValueGetter: (params) => {
           if (!params.data || params.data.ebayItemId || params.data.etsyListingId) return undefined;
+          if (cardNeedsReview(params.data)) {
+            const rest = missingFieldLabels(params.data).filter((label) => label !== REVIEW_LABEL);
+            return rest.length > 0
+              ? `Filled by ChatGPT. Approve after checking it. Still needs: ${rest.join(', ')}`
+              : 'Filled by ChatGPT. Check it, then click Approve to make it listable.';
+          }
           const missing = missingFieldLabels(params.data);
           return missing.length > 0 ? `Still needs: ${missing.join(', ')}` : 'Ready to list';
         },
@@ -785,7 +812,8 @@ export default function CardGrid({
       const value = field === 'images' ? card.images : (card as Record<string, unknown>)[field];
       if (isMandatoryFieldEmpty(field, value, card)) return field;
     }
-    return firstMissingField(card);
+    const missing = firstMissingField(card);
+    return missing === 'needsReview' ? 'status' : missing;
   }, []);
 
   const goToNextIncomplete = useCallback(() => {

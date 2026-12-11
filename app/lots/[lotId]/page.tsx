@@ -144,6 +144,11 @@ export default function LotPage() {
     return lot.cardItems.filter((card) => isCardReadyForExport(card) && !card.ebayItemId).length;
   }, [lot]);
 
+  const reviewCount = useMemo(
+    () => (lot ? lot.cardItems.filter((card) => card.needsReview && !card.ebayItemId && !card.etsyListingId).length : 0),
+    [lot]
+  );
+
   const etsyListableCount = useMemo(() => {
     if (!lot) return 0;
     return lot.cardItems.filter((card) => isCardReadyForExport(card) && !card.etsyListingId).length;
@@ -871,6 +876,15 @@ export default function LotPage() {
             <button onClick={() => setError(null)} className="text-red-300 hover:text-red-100" aria-label="Dismiss">
               <CloseIcon />
             </button>
+          </div>
+        )}
+
+        {reviewCount > 0 && (
+          <div className="mb-3 flex items-center gap-2 p-3 bg-amber-500/10 border border-amber-400/30 rounded-xl text-amber-100 text-sm">
+            <AlertIcon className="flex-shrink-0" />
+            <span>
+              ChatGPT filled {reviewCount} {reviewCount === 1 ? 'card' : 'cards'}. {reviewCount === 1 ? 'It is' : 'They are'} not listed or exported until you check each one and click Approve in its Status column.
+            </span>
           </div>
         )}
 

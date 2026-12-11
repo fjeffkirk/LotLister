@@ -5,6 +5,8 @@ export type McpEffect = 'read' | 'draft' | 'price' | 'youtube' | 'tiktok' | 'lis
 export interface McpContext {
   accountId: string;
   scopes: McpScope[];
+  /** Public origin of this server, for links a tool hands back. */
+  origin?: string;
 }
 
 export interface LotlisterTool {
@@ -17,6 +19,9 @@ export interface LotlisterTool {
   openWorld?: boolean;
   destructive?: boolean;
   inputSchema: Record<string, unknown>;
+  /** Sent as the tool descriptor's _meta, for example the MCP Apps widget URI. */
+  meta?: Record<string, unknown>;
+  /** Return McpToolResult to send content blocks yourself. Anything else is sent as JSON text. */
   handler: (ctx: McpContext, args: Record<string, unknown>) => Promise<unknown>;
 }
 

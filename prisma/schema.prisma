@@ -70,6 +70,8 @@ model CardItem {
   ebayListedAt   DateTime?
   etsyListingId  String? // Set after a listing is published on Etsy
   etsyListedAt   DateTime?
+  // Set when ChatGPT fills the card. It is not listable until the seller approves it on the website.
+  needsReview    Boolean   @default(false)
 
   @@index([lotId])
 }

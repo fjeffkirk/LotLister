@@ -56,6 +56,13 @@ export const COMPLETENESS_LABELS: Record<(typeof COMPLETENESS_FIELDS)[number], s
   description: 'Description',
 };
 
+export const REVIEW_LABEL = 'Your review';
+
+/** ChatGPT-filled cards wait here until the seller approves them on the website. */
+export function cardNeedsReview(card: { needsReview?: boolean | null }): boolean {
+  return card.needsReview === true;
+}
+
 /** Labels of every required field this card is still missing, in grid column order. */
 export function missingFieldLabels(card: CardItemWithImages): string[] {
   const missing: string[] = COMPLETENESS_FIELDS.filter((field) => {
@@ -63,6 +70,7 @@ export function missingFieldLabels(card: CardItemWithImages): string[] {
     return isMandatoryFieldEmpty(field, value, card);
   }).map((field) => COMPLETENESS_LABELS[field]);
   if ((card.title ?? '').length > TITLE_MAX_LENGTH && !missing.includes('Title')) missing.push('Title (over 80 characters)');
+  if (cardNeedsReview(card)) missing.push(REVIEW_LABEL);
   return missing;
 }
 
@@ -72,6 +80,7 @@ export function firstMissingField(card: CardItemWithImages): string | null {
     if (isMandatoryFieldEmpty(field, value, card)) return field;
   }
   if ((card.title ?? '').length > TITLE_MAX_LENGTH) return 'title';
+  if (cardNeedsReview(card)) return 'needsReview';
   return null;
 }
 
@@ -81,6 +90,6 @@ export function isCardComplete(card: CardItemWithImages): boolean {
 
 /** Enough identity to look up sold prices: every required field is filled, and price may still be empty. */
 export function isReadyForSoldComps(card: CardItemWithImages): boolean {
-  const missing = missingFieldLabels(card);
+  const missing = missingFieldLabels(card).filter((label) => label !== REVIEW_LABEL);
   return missing.length === 0 || (missing.length === 1 && missing[0] === 'Price');
 }

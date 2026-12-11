@@ -69,7 +69,11 @@ export async function POST(request: NextRequest) {
     });
   }
 
-  const dispatched = await dispatchMcp(message as { jsonrpc?: string; id?: string | number | null; method?: string; params?: unknown }, session);
+  const dispatched = await dispatchMcp(
+    message as { jsonrpc?: string; id?: string | number | null; method?: string; params?: unknown },
+    session,
+    { origin }
+  );
   if (dispatched.status === 202 || !dispatched.body) {
     return new Response(null, { status: 202, headers });
   }

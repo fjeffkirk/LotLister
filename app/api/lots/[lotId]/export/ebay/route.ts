@@ -77,6 +77,14 @@ export async function GET(
       );
     }
     
+    const awaitingReview = lot.cardItems.filter((card) => card.needsReview && !card.ebayItemId && !card.etsyListingId).length;
+    if (awaitingReview > 0) {
+      return NextResponse.json(
+        { success: false, error: `Approve the ${awaitingReview} ChatGPT-filled ${awaitingReview === 1 ? 'card' : 'cards'} before exporting this lot` },
+        { status: 409 }
+      );
+    }
+
     // Use existing profile or defaults
     const profile = lot.exportProfile || {
       id: '',

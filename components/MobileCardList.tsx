@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { CardItemWithImages } from '../lib/types';
-import { COMPLETENESS_LABELS, isCardGraded, isMandatoryFieldEmpty, missingFieldLabels, TITLE_MAX_LENGTH } from '../lib/card-completeness';
+import { cardNeedsReview, COMPLETENESS_LABELS, isCardGraded, isMandatoryFieldEmpty, missingFieldLabels, TITLE_MAX_LENGTH } from '../lib/card-completeness';
 import {
   cardListingType,
   CONDITION_FIELD_OPTIONS,
@@ -77,6 +77,8 @@ export default function MobileCardList({ cards, lotListingType, searchText, onCa
                       <span className="chip chip-info">Listed</span>
                     ) : card.etsyListingId ? (
                       <span className="chip chip-info">Etsy</span>
+                    ) : cardNeedsReview(card) ? (
+                      <span className="chip chip-warn">Review</span>
                     ) : missing.length === 0 ? (
                       <span className="chip chip-ready"><BoltIcon size={11} /> Ready</span>
                     ) : (
@@ -368,6 +370,13 @@ function CardSheet({
               placeholder="Tokens like {title} or {grade} are filled in when you list"
             />
           </Field>
+
+          {cardNeedsReview(card) && !card.ebayItemId && !card.etsyListingId && (
+            <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-sm text-amber-100">
+              <p>ChatGPT filled this card. Check every field and photo before approving it for listing.</p>
+              <button onClick={() => onChange({ needsReview: false })} className="btn btn-primary btn-sm mt-2">Approve card</button>
+            </div>
+          )}
 
           <div className="flex gap-2 pt-2">
             <button onClick={onClone} className="btn btn-secondary flex-1"><CopyIcon /> Clone</button>

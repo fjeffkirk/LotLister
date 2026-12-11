@@ -346,6 +346,7 @@ function isCardGraded(card: CardItem): boolean {
 }
 
 export function isCardReadyToList(card: CardWithImages): boolean {
+  if (card.needsReview) return false;
   if (!card.images || card.images.length === 0) return false;
   if (!card.title?.trim()) return false;
   if (card.salePrice === null || card.salePrice === undefined) return false;

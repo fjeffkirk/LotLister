@@ -35,6 +35,7 @@ function card(overrides: Partial<CardItem> = {}): CardItem & { images: CardImage
     ebayListedAt: null,
     etsyListingId: null,
     etsyListedAt: null,
+    needsReview: false,
     sortOrder: 0,
     createdAt: new Date(),
     updatedAt: new Date(),

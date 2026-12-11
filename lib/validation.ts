@@ -44,6 +44,8 @@ export const updateCardItemSchema = z.object({
   description: z.string().nullable().optional(),
   psaImport: z.boolean().optional(),
   sortOrder: z.number().int().optional(),
+  /** The website can only approve a ChatGPT-filled card. Only cards_drafts_update sets this back to true. */
+  needsReview: z.literal(false).optional(),
 });
 
 export const bulkUpdateCardItemsSchema = z.object({
