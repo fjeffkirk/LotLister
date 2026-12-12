@@ -212,3 +212,87 @@ export async function setThumbnail(token: string, videoId: string, bytes: Buffer
 }
 
 export { CHUNK_BYTES };
+
+export interface YoutubePublicComment {
+  id: string;
+  snippet: {
+    parentId?: string;
+    authorChannelId?: { value?: string };
+    authorDisplayName?: string;
+    textDisplay?: string;
+    textOriginal?: string;
+    publishedAt?: string;
+    updatedAt?: string;
+    likeCount?: number;
+  };
+}
+
+export interface YoutubePublicThread {
+  id: string;
+  snippet: {
+    channelId?: string;
+    videoId?: string;
+    canReply?: boolean;
+    isPublic?: boolean;
+    totalReplyCount?: number;
+    topLevelComment: YoutubePublicComment;
+  };
+  replies?: { comments?: YoutubePublicComment[] };
+}
+
+type CommentPage<T> = { items: T[]; nextPageToken?: string };
+
+async function readCommentPage<T>(token: string, route: 'comments' | 'commentThreads', params: URLSearchParams) {
+  const response = await authed(`${DATA_API}/${route}?${params}`, token);
+  if (!response.ok) await readError(response);
+  const page = await response.json() as CommentPage<T>;
+  if (!Array.isArray(page.items)) throw new YoutubeUserError('comments_incomplete', 'YouTube did not return a readable comment page.');
+  return page;
+}
+
+export async function getPublicChannelThreads(token: string, channelId: string, maxResults: number, pageToken?: string) {
+  const query = new URLSearchParams({
+    part: 'snippet,replies', allThreadsRelatedToChannelId: channelId, moderationStatus: 'published',
+    order: 'time', textFormat: 'plainText', maxResults: String(maxResults),
+  });
+  if (pageToken) query.set('pageToken', pageToken);
+  return readCommentPage<YoutubePublicThread>(token, 'commentThreads', query);
+}
+
+export async function getPublicThread(token: string, threadId: string) {
+  const query = new URLSearchParams({ part: 'snippet,replies', id: threadId, textFormat: 'plainText' });
+  const page = await readCommentPage<YoutubePublicThread>(token, 'commentThreads', query);
+  return page.items.find((item) => item.id === threadId);
+}
+
+export async function getCommentReplyPage(token: string, parentId: string, pageToken?: string) {
+  const query = new URLSearchParams({ part: 'snippet', parentId, textFormat: 'plainText', maxResults: '100' });
+  if (pageToken) query.set('pageToken', pageToken);
+  return readCommentPage<YoutubePublicComment>(token, 'comments', query);
+}
+
+export async function insertPublicCommentReply(token: string, parentId: string, textOriginal: string) {
+  const response = await authed(`${DATA_API}/comments?part=snippet`, token, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ snippet: { parentId, textOriginal } }),
+  });
+  if (!response.ok) await readError(response);
+  return await response.json() as YoutubePublicComment;
+}
+
+/** At most one videos.list call for the videos represented in one comment page. */
+export async function getPublicCommentVideos(token: string, videoIds: string[], channelId: string) {
+  if (!videoIds.length) return new Map<string, string | null>();
+  if (videoIds.length > 50) throw new YoutubeUserError('comments_incomplete', 'The comment page exceeds the video verification limit.');
+  const query = new URLSearchParams({ id: videoIds.join(','), part: 'snippet,status' });
+  const response = await authed(`${DATA_API}/videos?${query}`, token);
+  if (!response.ok) await readError(response);
+  const data = await response.json() as { items?: YoutubeVideo[] };
+  if (!Array.isArray(data.items)) throw new YoutubeUserError('comments_incomplete', 'YouTube did not return video visibility for the comment page.');
+  return new Map<string, string | null>(data.items.flatMap((v) => {
+    const id = v.id;
+    return id && videoIds.includes(id) && v.snippet?.channelId === channelId && v.status?.privacyStatus === 'public'
+      ? [[id, v.snippet.title ?? null] as const] : [];
+  }));
+}

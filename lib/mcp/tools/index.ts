@@ -10,6 +10,7 @@ import './etsy-products';
 import './etsy-listings';
 import './shopify';
 import './youtube';
+import './youtube-comments';
 import './tiktok';
 
 export { findTool, listTools, registerTool } from '../registry';
