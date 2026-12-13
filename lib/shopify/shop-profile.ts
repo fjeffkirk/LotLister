@@ -19,7 +19,7 @@ export async function saveShopifyShopProfile(
   const existing = await db.appSetting.findFirst();
   const data = {
     shopifyShopName: info.shopName,
-    shopifyShopLogoUrl: info.logoUrl,
+    shopifyShopLogoUrl: info.logoUrl ?? undefined,
   };
   if (existing) {
     await db.appSetting.update({ where: { id: existing.id }, data });

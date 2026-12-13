@@ -24,7 +24,7 @@ export async function listLowStockItems(db: PrismaClient): Promise<LowStockRow[]
     sku: string | null;
     imageUrl: string | null;
     available: number;
-    threshold: number;
+    threshold: number | bigint;
     shopifyProductId: string | null;
     skipLowStockAlert: boolean;
     costBasis: string | null;
@@ -65,6 +65,8 @@ export async function listLowStockItems(db: PrismaClient): Promise<LowStockRow[]
   `;
   return rows.map((r) => ({
     ...r,
+    // Prisma binds the integer default as int8, which can widen the COALESCE result.
+    threshold: Number(r.threshold),
     costBasis: r.costBasis != null ? parseFloat(r.costBasis) : null,
   }));
 }

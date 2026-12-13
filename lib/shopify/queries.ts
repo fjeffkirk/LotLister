@@ -170,16 +170,6 @@ export const SHOP = /* GraphQL */ `
     shop {
       name
       myshopifyDomain
-      plan {
-        displayName
-      }
-      brand {
-        logo {
-          image {
-            url
-          }
-        }
-      }
     }
   }
 `;

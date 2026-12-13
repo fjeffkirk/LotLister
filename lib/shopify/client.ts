@@ -1,6 +1,6 @@
 import { queueQuery, shopifyQueue, type PendingOrder, type PendingPage } from './production';
 import { log } from "@/lib/logger";
-import { resolveShopifyConfig } from "./config";
+import { invalidateShopifyConfigCache, resolveShopifyConfig } from "./config";
 import {
   INVENTORY_ITEMS_PAGE,
   LOCATIONS,
@@ -99,9 +99,6 @@ type InventoryItemsPageData = {
 };
 
 export class ShopifyClient {
-  /** null = unknown; false after ACCESS_DENIED so later order pages skip the field. */
-  private fulfillmentOrdersOk: boolean | null = null;
-
   async isReady(): Promise<boolean> {
     return (await resolveShopifyConfig()) != null;
   }
@@ -112,7 +109,13 @@ export class ShopifyClient {
     return false;
   }
 
-  private async request<T>(query: string, variables?: Record<string, unknown>): Promise<T> {
+  private async request<T>(
+    query: string,
+    variables?: Record<string, unknown>,
+    // Each order traversal owns its fallback. A long-lived client must retry after reauthorization.
+    fallback?: { withoutDates: string; denied: boolean },
+  ): Promise<T> {
+    if (fallback?.denied) query = fallback.withoutDates;
     const cfg = await resolveShopifyConfig();
     if (!cfg) {
       throw new Error("Shopify is not configured: add env token or run OAuth in Settings");
@@ -146,11 +149,14 @@ export class ShopifyClient {
       if (body.errors?.length) {
         const foDenied = body.errors.some(isFulfillmentOrdersDenied);
         const fatal = body.errors.filter((e) => !isAccessDenied(e));
-        if (foDenied && this.fulfillmentOrdersOk !== false) {
-          this.fulfillmentOrdersOk = false;
-          log.warn(
-            "Shopify token cannot read fulfillmentOrders; past-due dates need read_merchant_managed_fulfillment_orders (and related FO scopes) on the custom app.",
-          );
+        if (foDenied && !fatal.length && fallback && !fallback.denied) {
+          fallback.denied = true;
+          invalidateShopifyConfigCache();
+          log.warn("Shopify denied fulfillmentOrders. Retrying dates on the next refresh.");
+          // Some Shopify responses still include the requested orders. Keep those without a second read.
+          if (!(body.data as { orders?: unknown } | null)?.orders) {
+            return this.request<T>(fallback.withoutDates, variables);
+          }
         }
         if (fatal.length || !body.data) {
           const msg = (fatal.length ? fatal : body.errors).map((e) => e.message).join("; ");
@@ -199,13 +205,12 @@ export class ShopifyClient {
       shop: {
         name: string;
         myshopifyDomain: string;
-        brand?: { logo?: { image?: { url: string } | null } | null } | null;
       };
     }>(SHOP);
     return {
       shopName: data.shop.name,
       domain: data.shop.myshopifyDomain,
-      logoUrl: data.shop.brand?.logo?.image?.url ?? null,
+      logoUrl: null,
     };
   }
 
@@ -221,14 +226,10 @@ export class ShopifyClient {
     if (!cfg) throw new Error('Shopify unavailable');
     let cursor: string | null = null;
     const rows: PendingOrder[] = [];
+    const fallback = { withoutDates: queueQuery(false), denied: false };
+    const query = queueQuery(true);
     for (let page=0; page<60; page++) {
-      let data: PendingPage;
-      try {
-        data = await this.request<PendingPage>(queueQuery(this.fulfillmentOrdersOk !== false), {cursor});
-      } catch (error) {
-        if (this.fulfillmentOrdersOk !== false) throw error;
-        data = await this.request<PendingPage>(queueQuery(false), {cursor});
-      }
+      const data: PendingPage = await this.request<PendingPage>(query, { cursor }, fallback);
       rows.push(...data.orders.nodes);
       if (!data.orders.pageInfo.hasNextPage) return shopifyQueue(rows, cfg.shop);
       cursor = data.orders.pageInfo.endCursor || null;
@@ -242,16 +243,10 @@ export class ShopifyClient {
   async *paginateOrders(queryFilter: string | undefined) {
     let cursor: string | null = null;
     let hasNext = true;
+    const fallback = { withoutDates: ORDERS_PAGE_WITHOUT_FO, denied: false };
     while (hasNext) {
       const vars = { first: 25, after: cursor, query: queryFilter };
-      let pageData: OrdersPageData;
-      try {
-        const query = this.fulfillmentOrdersOk === false ? ORDERS_PAGE_WITHOUT_FO : ORDERS_PAGE;
-        pageData = await this.request<OrdersPageData>(query, vars);
-      } catch (e) {
-        if (this.fulfillmentOrdersOk !== false) throw e;
-        pageData = await this.request<OrdersPageData>(ORDERS_PAGE_WITHOUT_FO, vars);
-      }
+      const pageData: OrdersPageData = await this.request<OrdersPageData>(ORDERS_PAGE, vars, fallback);
       yield pageData.orders;
       hasNext = pageData.orders.pageInfo.hasNextPage;
       cursor = pageData.orders.pageInfo.endCursor;

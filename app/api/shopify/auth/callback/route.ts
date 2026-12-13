@@ -5,7 +5,7 @@ import { env } from "@/lib/env";
 import pkg from "@/package.json";
 import { exchangeCodeForToken, getOAuthCallbackUrl, verifyOAuthHmac, STATE_COOKIE } from "@/lib/shopify/oauth";
 import { getAppBaseUrl, normalizeShopDomain, invalidateShopifyConfigCache } from "@/lib/shopify/config";
-import { shopify } from "@/lib/shopify/client";
+import { persistShopifyShopProfile } from "@/lib/shopify/shop-profile";
 import { log } from "@/lib/logger";
 
 export async function GET(request: Request) {
@@ -48,17 +48,6 @@ export async function GET(request: Request) {
       { status: 400 }
     );
   }
-  // Fetch shop branding before persisting (token is now valid)
-  let shopName: string | null = null;
-  let shopLogoUrl: string | null = null;
-  try {
-    const info = await shopify.testConnection();
-    shopName = info.shopName;
-    shopLogoUrl = info.logoUrl;
-  } catch (e) {
-    log.warn("Could not fetch shop branding after OAuth", { e });
-  }
-
   try {
     const existing = await prisma.appSetting.findFirst();
     if (existing) {
@@ -67,8 +56,7 @@ export async function GET(request: Request) {
         data: {
           shopifyShopDomain: shop,
           shopifyAccessToken: token,
-          shopifyShopName: shopName,
-          shopifyShopLogoUrl: shopLogoUrl,
+          ...(existing.shopifyShopDomain === shop ? {} : { shopifyShopName: null, shopifyShopLogoUrl: null }),
           shopifyConnectedAt: new Date(),
           shopifyConnectedAppVersion: pkg.version,
         },
@@ -78,8 +66,6 @@ export async function GET(request: Request) {
         data: {
           shopifyShopDomain: shop,
           shopifyAccessToken: token,
-          shopifyShopName: shopName,
-          shopifyShopLogoUrl: shopLogoUrl,
           shopifyConnectedAt: new Date(),
           shopifyConnectedAppVersion: pkg.version,
         },
@@ -94,6 +80,8 @@ export async function GET(request: Request) {
   }
   // Bust the server-level Shopify config cache so the new token is picked up immediately
   invalidateShopifyConfigCache();
+  // Load the profile with the new connection, never the previously saved token.
+  await persistShopifyShopProfile(prisma);
   const to = new URL("/settings?shopify=connected", getAppBaseUrl());
   return NextResponse.redirect(to);
 }
