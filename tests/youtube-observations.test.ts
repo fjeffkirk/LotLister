@@ -6,10 +6,14 @@ import { MIN } from '../lib/youtube/observations';
 import { studioEntry, parseStudioValue, currentLabel, validWindow } from '../lib/youtube/studio-fields';
 import { corrected, dailyCsv, preferredTypes } from '../lib/youtube/bulk';
 import { analyticsCoverage } from '../lib/youtube/analytics';
-import { retentionAt } from '../lib/youtube/sync';
+import { retentionAt, retryMinutes } from '../lib/youtube/sync';
 import { buildAuthorizeUrl } from '../lib/youtube/oauth';
 import { listTools } from '../lib/mcp/tools';
 describe('Shorts and studio evidence', () => {
+  it('backs off transient upstream errors separately from permission failures', () => {
+    expect([1, 2, 3, 10].map((n) => retryMinutes('analytics_http_500', n))).toEqual([2, 4, 8, 60]);
+    expect(retryMinutes('analytics_scope_required', 1)).toBe(45);
+  });
   const now = Date.now();
   const video = {
     publishedAt: new Date(now - 61 * MIN),
@@ -32,6 +36,8 @@ describe('Shorts and studio evidence', () => {
     expect(classification(video)).toBe('provisional');
     expect(classification({ ...video, title: 'Best Clips of the Week #3' })).toBe('recap');
     expect(classification({ ...video, contentType: 'SHORTS' })).toBe('short');
+    expect(classification({ ...video, contentType: 'shorts' })).toBe('short');
+    expect(classification({ ...video, contentType: 'videoOnDemand' })).toBe('other');
   });
   it('honors missing fields and rejects incompatible or ambiguous imports', () => {
     const row = {

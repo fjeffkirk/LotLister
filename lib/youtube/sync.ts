@@ -108,8 +108,13 @@ async function syncOne(connectionId: string, owner: Owner, task: Task) {
     return null;
   } catch (error) {
     const code = failCode(error),
-      observedAt = new Date(),
-      payload = { code };
+      observedAt = new Date();
+    const previous = await db.youtubeReport.findUnique({
+      where: { connectionId_videoId_report_period: attempt },
+      select: { payload: true },
+    });
+    const tries = Number((previous?.payload as { tries?: number } | null)?.tries ?? 1) + Number(!!previous);
+    const payload = { code, tries };
     await db.youtubeReport.upsert({
       where: { connectionId_videoId_report_period: attempt },
       create: { ...attempt, payload, observedAt },
@@ -118,8 +123,14 @@ async function syncOne(connectionId: string, owner: Owner, task: Task) {
     return report + '_' + code;
   }
 }
+// A transient server failure should not hold a video back for an entire reporting cycle.
+export function retryMinutes(code: string, tries: number) {
+  return /^analytics_(http_5\d\d|unavailable)$/.test(code)
+    ? Math.min(60, 2 * 2 ** Math.min(5, Math.max(0, tries - 1)))
+    : 45;
+}
 async function work(connectionId: string, owner: Owner) {
-  const [videos, done] = await Promise.all([
+  const [videos, done, failed] = await Promise.all([
     db.youtubeTrackedVideo.findMany({
       where: {
         connectionId,
@@ -131,18 +142,28 @@ async function work(connectionId: string, owner: Owner) {
       select: { videoId: true, publishedAt: true },
     }),
     db.youtubeReport.findMany({
-      where: { connectionId, period: { in: ['90d', 'attempt'] } },
+      where: { connectionId, period: '90d' },
       select: { report: true, videoId: true, period: true, observedAt: true },
     }),
+    db.youtubeReport.findMany({
+      where: { connectionId, period: 'attempt' },
+      select: { videoId: true, report: true, observedAt: true, payload: true },
+    }),
   ]);
+  const retryAfter = new Map(
+    failed.map((f) => {
+      const failure = f.payload as { code: string; tries?: number };
+      return [
+        f.videoId + '/' + f.report,
+        f.observedAt.getTime() + retryMinutes(failure.code, failure.tries ?? 1) * MIN,
+      ];
+    }),
+  );
   const last = new Map(done.map((r) => [r.videoId + '/' + r.report + '/' + r.period, r.observedAt.getTime()]));
   const tasks: Task[] = [];
   const enqueue = (videoId: string, report: ReportName, age: number) => {
     const key = keyOf({ videoId, report });
-    if (
-      Date.now() - (last.get(key + '/90d') ?? 0) > age &&
-      Date.now() - (last.get(key + '/attempt') ?? 0) > 45 * MIN
-    )
+    if (Date.now() - (last.get(key + '/90d') ?? 0) > age && Date.now() >= (retryAfter.get(key) ?? 0))
       tasks.push({ videoId, report });
   };
   for (const name of [...core, ...audience]) enqueue('', name, 6 * 60 * MIN);
@@ -152,7 +173,7 @@ async function work(connectionId: string, owner: Owner) {
     for (const name of [...core, 'retention_detail'] as ReportName[]) enqueue(videoId, name, age);
     if (tasks.length >= 5) break;
   }
-  if (!tasks.length) return { pause: 5 * MIN, error: null, completed: false };
+  if (!tasks.length) return { pause: failed.length ? MIN : 5 * MIN, error: null, completed: false };
   const errors = await Promise.all(tasks.slice(0, 5).map((t) => syncOne(connectionId, owner, t)));
   const throttle = errors.some((x) => x && /budget_|429|scope|reconnect|disabled/.test(x));
   return { pause: throttle ? 15 * MIN : 0, error: errors.find(Boolean) ?? null, completed: errors.includes(null) };
