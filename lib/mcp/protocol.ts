@@ -111,6 +111,10 @@ export async function dispatchMcp(
         isError: false,
       });
     } catch (error) {
+      if (/^youtube_(analytics|realtime|short_comparison|studio_metrics)/.test(tool.name)
+          && !(error instanceof ZodError) && !(error instanceof Error && error.name==='YoutubeUserError')) {
+        return result(message.id,{isError:true,content:[{type:'text',text:'YouTube analytics unavailable. Verify the account, channel and reporting permissions.'}]});
+      }
       const coded = error instanceof Error && 'code' in error && typeof error.code === 'string'
         ? JSON.stringify({ code: error.code, message: error.message })
         : null;

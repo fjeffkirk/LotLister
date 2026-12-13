@@ -75,7 +75,7 @@ export async function settingsView(accountId: string, origin: string) {
   };
 }
 
-export async function saveGoogleConnection(accountId: string, token: GoogleTokenResponse): Promise<PublicConnection> {
+export async function saveGoogleConnection(accountId: string, token: GoogleTokenResponse, expectedChannelId?:string): Promise<PublicConnection> {
   if (!token.refreshToken) {
     throw new YoutubeUserError(
       'refresh_token_missing',
@@ -84,6 +84,7 @@ export async function saveGoogleConnection(accountId: string, token: GoogleToken
   }
   assertGrantedScopes(token.scope);
   const channel = await listMyChannel(token.accessToken);
+  if(expectedChannelId && channel.channelId!==expectedChannelId)throw new YoutubeUserError('channel_mismatch','Choose the original channel for this authorization.');
   const data = {
     channelTitle: channel.channelTitle,
     channelHandle: channel.channelHandle,

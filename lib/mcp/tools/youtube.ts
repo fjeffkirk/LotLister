@@ -1,5 +1,6 @@
+import {dailyCompanion} from '../../youtube/companion';
 import { z } from 'zod';
-import { registerTool } from '../registry';
+import { registerTool, listTools } from '../registry';
 import {
   DIRECT_UPLOAD_INSTRUCTIONS,
   listConnections,
@@ -47,7 +48,12 @@ registerTool({
       report: z.enum(reportNames), startIndex:z.number().int().min(1).max(10000).optional(),
       videoIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{11}$/)).max(25).optional(),
     }).strict().parse(args);
-    return readMcpYoutubeAnalytics(ctx.accountId, input);
+    const data = await readMcpYoutubeAnalytics(ctx.accountId, input);
+    // Clients with a cached tool catalog can still request a bound daily report.
+    // Keep live observations outside the processed date range and rows.
+    if (input.report!=='daily'||data.state==='reconnect_required')return data;
+    const monitoring=await dailyCompanion(ctx.accountId,input).catch(()=>undefined);
+    return {...data,monitoring};
   },
 });
 
@@ -132,7 +138,9 @@ registerTool({
   },
   async handler(ctx, args) {
     const parsed = z.object({ connectionId }).strict().parse(args);
-    return connectionStatus(ctx.accountId, parsed.connectionId);
+    const current=await connectionStatus(ctx.accountId,parsed.connectionId);
+    const reports=listTools(['lotlister.youtube']).filter(t=>t.readOnly && /^youtube_(analytics|realtime|short_comparison|studio_metrics)/.test(t.name)).map(t=>t.name);
+    return {...current,analyticsTools:reports,analyticsReports:reportNames};
   },
 });
 

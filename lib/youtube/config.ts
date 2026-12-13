@@ -14,7 +14,7 @@ import { YoutubeUserError } from './types';
  *   to read the channel id and the verified upload/processing/privacy state.
  *   https://developers.google.com/youtube/v3/guides/auth/server-side-web-apps
  * - reports.query requires youtube.readonly plus yt-analytics.readonly for view, watch-time, and subscriber reports.
- *   The monetary scope is not requested, so estimated revenue is not shown.
+ *   A separate Partner opt-in requests the monetary scope.
  *   https://developers.google.com/youtube/analytics/reference/reports/query (checked 2026-10-13)
  * youtubepartner and the full youtube manage-account scope are not requested.
  */
@@ -24,6 +24,7 @@ export const YOUTUBE_CORE_SCOPES = [
   'https://www.googleapis.com/auth/youtube.readonly',
 ] as const;
 
+export const revenueScope='https://www.googleapis.com/auth/yt-analytics-monetary.readonly';
 export const YOUTUBE_ANALYTICS_SCOPE = 'https://www.googleapis.com/auth/yt-analytics.readonly';
 
 export const YOUTUBE_SCOPES = [

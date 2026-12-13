@@ -54,8 +54,8 @@ export async function connectSettings(accountId: string, origin: string) {
   return { ...view, maxUploadBytes: maxUploadBytes(), callbackUrl: youtubeCallbackUrl(origin) };
 }
 
-export async function finishOAuth(accountId: string, token: GoogleTokenResponse) {
-  return saveGoogleConnection(accountId, token);
+export async function finishOAuth(accountId: string, token: GoogleTokenResponse, expectedChannelId?:string) {
+  return saveGoogleConnection(accountId, token, expectedChannelId);
 }
 
 export async function exchangeYoutubeCode(input: { code: string; redirectUri: string; codeVerifier: string }) {

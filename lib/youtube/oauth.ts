@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from 'crypto';
-import { YOUTUBE_CORE_SCOPES, YOUTUBE_SCOPES, googleCredentials } from './config';
+import { revenueScope, YOUTUBE_CORE_SCOPES, YOUTUBE_SCOPES, googleCredentials } from './config';
 import { redactSecrets } from './policy';
 import { YoutubeUserError } from './types';
 
@@ -8,6 +8,7 @@ const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const REVOKE_URL = 'https://oauth2.googleapis.com/revoke';
 
 export interface OAuthStatePayload {
+  expectedChannelId?: string;
   nonce: string;
   accountId: string;
   exp: number;
@@ -71,7 +72,7 @@ export function openState(token: string, secret: string, nowSeconds: number): OA
     const payload = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as Partial<OAuthStatePayload>;
     if (!payload.nonce || !payload.accountId || typeof payload.exp !== 'number') return null;
     if (payload.exp <= nowSeconds) return null;
-    return { nonce: payload.nonce, accountId: payload.accountId, exp: payload.exp };
+    return { ...(payload.expectedChannelId?{expectedChannelId:payload.expectedChannelId}:{}),nonce: payload.nonce, accountId: payload.accountId, exp: payload.exp };
   } catch {
     return null;
   }
@@ -112,6 +113,7 @@ export function createPkcePair(): { verifier: string; challenge: string } {
 }
 
 export function buildAuthorizeUrl(input: {
+  revenue?:boolean;
   clientId: string;
   redirectUri: string;
   state: string;
@@ -121,7 +123,7 @@ export function buildAuthorizeUrl(input: {
     client_id: input.clientId,
     redirect_uri: input.redirectUri,
     response_type: 'code',
-    scope: YOUTUBE_SCOPES.join(' '),
+    scope: (input.revenue?[...YOUTUBE_SCOPES,revenueScope]:YOUTUBE_SCOPES).join(' '),
     access_type: 'offline',
     prompt: 'consent select_account',
     include_granted_scopes: 'true',

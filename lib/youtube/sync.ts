@@ -48,6 +48,7 @@ async function fetchAll(connectionId: string, owner: Owner, task: Task): Promise
     const response: Awaited<ReturnType<typeof readMcpYoutubeAnalytics>> = await readMcpYoutubeAnalytics(
       owner.userEmail,
       { ...input, startIndex },
+      true,
     );
     if (!('rows' in response)) throw new YoutubeUserError('analytics_scope', 'Check reporting permission.');
     rows.push(...response.rows);

@@ -13,6 +13,8 @@ const base = {
   endDate: '2026-11-07',
   report: 'videos' as const,
 };
+vi.mock('../lib/youtube/companion', () => ({ dailyCompanion: vi.fn(async () => undefined) }));
+vi.mock('../lib/youtube/ownership', () => ({ verifiedAnalyticsIds: vi.fn(async () => {}) }));
 const enabled = vi.hoisted(() => ({ analytics: true }));
 
 vi.mock('../lib/youtube/connections', async (original) => ({
@@ -23,7 +25,9 @@ vi.mock('../lib/youtube/connections', async (original) => ({
       channelId: channel,
       connectionId: id,
       status: 'connected',
-      scopes: enabled.analytics ? [YOUTUBE_ANALYTICS_SCOPE] : [],
+      scopes: enabled.analytics
+        ? [YOUTUBE_ANALYTICS_SCOPE, 'https://www.googleapis.com/auth/youtube.readonly']
+        : [],
     };
   }),
   getValidAccessToken: vi.fn(async () => 'fixture-token'),

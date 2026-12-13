@@ -40,7 +40,7 @@ export async function GET(request: NextRequest) {
       redirectUri: youtubeCallbackUrl(base),
       codeVerifier: verifier,
     });
-    const connection = await finishOAuth(payload.accountId, token);
+    const connection = await finishOAuth(payload.accountId, token,payload.expectedChannelId);
     const response = NextResponse.redirect(
       `${base}/settings?youtube=connected&channel=${encodeURIComponent(connection.channelTitle)}#youtube`,
     );

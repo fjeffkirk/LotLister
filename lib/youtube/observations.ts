@@ -47,10 +47,11 @@ export function sampleSummary(samples: YoutubeObservation[], window: WindowKey, 
   const stale = at == null || now - at > (period * 2 + 0.5) * MIN;
   const elapsed = end && start ? end.observedAt.getTime() - start.observedAt.getTime() : null;
   const exact = !!(start && end && start !== end && start.views != null && end.views != null && !stale);
+  const from = start?.observedAt.getTime() ?? target ?? 0;
+  const interval = samples.filter((s) => s.observedAt.getTime() >= from);
   let gaps = 0;
-  for (let i = 1; i < samples.length; i++) {
-    if (samples[i].observedAt.getTime() < (start?.observedAt.getTime() ?? target ?? 0)) continue;
-    const dt = samples[i].observedAt.getTime() - samples[i - 1].observedAt.getTime();
+  for (let i = 1; i < interval.length; i++) {
+    const dt = interval[i].observedAt.getTime() - interval[i - 1].observedAt.getTime();
     gaps += Math.max(0, Math.round(dt / (MIN * period)) - 1);
   }
   const delta = (key: 'views' | 'likes' | 'comments') => {
@@ -73,7 +74,7 @@ export function sampleSummary(samples: YoutubeObservation[], window: WindowKey, 
       to: end?.observedAt.toISOString() ?? null,
       seconds: elapsed == null ? null : Math.round(elapsed / 1000),
     },
-    coverage: { samples: samples.length, estimatedMissed: gaps, hasEndpoints: exact },
+    coverage: { samples: interval.length, estimatedMissed: gaps, hasEndpoints: exact },
     change: { views: delta('views'), likes: delta('likes'), comments: delta('comments') },
   };
 }

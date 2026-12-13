@@ -166,8 +166,10 @@ async function collect(tracker: YoutubeTracker, lease: string) {
   const { connectionId } = tracker;
   const owner = await db.youtubeConnection.findUniqueOrThrow({
     where: { id: connectionId },
-    select: { channelId: true, userEmail: true, status: true },
+    select: { channelId: true, userEmail: true, status: true, scopes: true },
   });
+  if (!owner.scopes.split(/\s+/).includes('https://www.googleapis.com/auth/youtube.readonly'))
+    throw new YoutubeUserError('reconnect_required', 'Reconnect YouTube.');
   const token = await getValidAccessToken(owner.userEmail, connectionId);
   const now = Date.now();
   const full = !tracker.fullScan || now - tracker.fullScan.getTime() >= DAY;
@@ -264,8 +266,26 @@ async function prune(connectionId: string, now: number) {
   });
   await db.youtubeMeter.deleteMany({ where: { day: { lt: pacificDay(new Date(now - 35 * DAY)) } } });
 }
+let lastCleanup = 0;
 export async function tickCounters() {
   const now = new Date();
+  // Disabled or disconnected collectors cannot refresh authorizations. Expire their analytics independently of any upload data.
+  if (Date.now() - lastCleanup > 3600000) {
+    await db.youtubeTracker.deleteMany({
+      where: {
+        OR: [
+          { connection: { status: 'reconnect_required', updatedAt: { lt: new Date(Date.now() - 6 * DAY) } } },
+          { enabled: false, heartbeat: { lt: new Date(Date.now() - 29 * DAY) } },
+          {
+            enabled: true,
+            startedAt: { lt: new Date(Date.now() - 29 * DAY) },
+            OR: [{ fullScan: null }, { fullScan: { lt: new Date(Date.now() - 29 * DAY) } }],
+          },
+        ],
+      },
+    });
+    lastCleanup = Date.now();
+  }
   const due = await db.youtubeTracker.findMany({
     where: { enabled: true, nextAt: { lte: now }, connection: { status: 'connected' } },
     take: 10,

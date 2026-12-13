@@ -1,3 +1,4 @@
+import { groupedCounts } from './groups';
 import type { YoutubeObservation } from '@prisma/client';
 import { processedSummary } from './sync';
 import { z } from 'zod';
@@ -35,10 +36,13 @@ export async function authorize(account: string, b: Binding) {
   return c;
 }
 export async function trackingHealth(account: string, b: Binding) {
-  await authorize(account, b);
+  const c = await connectionStatus(account, b.connectionId);
+  assertSameChannel(c.channelId, b.expectedChannelId);
+  if (c.status !== 'connected' || !c.scopes.includes('https://www.googleapis.com/auth/youtube.readonly'))
+    return { state: 'reconnect_required' as const, channelId: b.expectedChannelId };
   const { connectionId } = b;
   const day = pacificDay(new Date());
-  const [tracker, quota, publicVideos, latest, coverage] = await Promise.all([
+  const [tracker, quota, publicVideos, latest, coverage, gaps, bulkState, failures] = await Promise.all([
     db.youtubeTracker.findUnique({ where: { connectionId } }),
     db.youtubeMeter.findMany({ where: { day } }),
     db.youtubeTrackedVideo.count({ where: { connectionId, visibility: 'public', missingSince: null } }),
@@ -53,8 +57,26 @@ export async function trackingHealth(account: string, b: Binding) {
       _max: { observedAt: true },
       _count: true,
     }),
+    db.$queryRaw<{ videoId: string; minutes: number }[]>`
+      SELECT v."videoId", GREATEST(0,15-count(o.bucket))::int AS minutes FROM "YoutubeTrackedVideo" v
+      LEFT JOIN "YoutubeObservation" o ON o."connectionId"=v."connectionId" AND o."videoId"=v."videoId"
+      AND o.bucket>=date_trunc('minute',CURRENT_TIMESTAMP AT TIME ZONE 'UTC')-interval '15 minutes'
+      AND o.bucket<date_trunc('minute',CURRENT_TIMESTAMP AT TIME ZONE 'UTC')
+      WHERE v."connectionId"=${connectionId} AND v.visibility='public'
+      AND v."publishedAt">now()-interval '72 hours' AND v."firstPublicAt"<now()-interval '16 minutes' AND v."missingSince" IS NULL
+      GROUP BY 1 HAVING count(o.bucket)<15 LIMIT 30`,
+    db.youtubeReport.findFirst({ where: { connectionId, report: 'bulk_status' }, select: { payload: true } }),
+    db.youtubeReport.findMany({
+      where: { connectionId, period: 'attempt' },
+      take: 5,
+      orderBy: { observedAt: 'desc' },
+      select: { report: true, observedAt: true, payload: true },
+    }),
   ]);
   return {
+    missingMinutesLast15: gaps,
+    bulkStatus: bulkState?.payload ?? null,
+    recentReportFailures: failures,
     channelId: b.expectedChannelId,
     source: 'data_api_snapshot',
     enabled: tracker?.enabled ?? false,
@@ -106,6 +128,7 @@ export async function liveRead(account: string, b: z.infer<typeof liveInput>) {
     where: {
       connectionId,
       missingSince: null,
+      checkedAt: { gt: new Date(Date.now() - 30 * DAY) },
       ...(videoIds
         ? { videoId: { in: videoIds } }
         : {
@@ -136,7 +159,8 @@ export async function liveRead(account: string, b: z.infer<typeof liveInput>) {
       const timeline =
         videoIds?.length === 1
           ? samples
-              .filter((s, j) => j % Math.ceil(samples.length / 180) === 0 || j === samples.length - 1)
+              .slice(-summary.coverage.samples)
+              .filter((s, j, arr) => j % Math.ceil(arr.length / 180) === 0 || j === arr.length - 1)
               .map((s) => ({
                 at: s.observedAt,
                 views: s.views?.toString() ?? null,
@@ -160,6 +184,7 @@ export async function liveRead(account: string, b: z.infer<typeof liveInput>) {
         : complete && rows.every((r) => r.state === 'ready')
           ? 'ready'
           : 'partial',
+    groups: !videoIds && offset === 0 ? await groupedCounts(b, window) : undefined,
     requestedWindow: window,
     asOf: new Date(now),
     lastSuccessfulFetchAt: tracker.lastOk,
@@ -190,7 +215,13 @@ export async function videoSnapshot(connectionId: string, videoId: string, analy
     where: { connectionId_videoId: { connectionId, videoId } },
     include: { tracker: { select: { enabled: true, lastOk: true } } },
   });
-  if (!video?.tracker.enabled || video.missingSince || video.visibility !== 'public') return null;
+  if (
+    !video?.tracker.enabled ||
+    video.missingSince ||
+    Date.now() - video.checkedAt.getTime() > 30 * DAY ||
+    video.visibility !== 'public'
+  )
+    return null;
   const now = Date.now(),
     period = cadence(video, now);
   const samples = (await querySamples(connectionId, [videoId], 60)).get(videoId) ?? [];
@@ -201,13 +232,11 @@ export async function videoSnapshot(connectionId: string, videoId: string, analy
     processed: analytics
       ? await processedSummary(connectionId, videoId, video.editSeconds ?? video.seconds)
       : undefined,
-    readings: samples
-      .slice(-12)
-      .map((r) => ({
-        at: r.observedAt,
-        views: r.views?.toString() ?? null,
-        likes: r.likes?.toString() ?? null,
-        comments: r.comments?.toString() ?? null,
-      })),
+    readings: samples.slice(-12).map((r) => ({
+      at: r.observedAt,
+      views: r.views?.toString() ?? null,
+      likes: r.likes?.toString() ?? null,
+      comments: r.comments?.toString() ?? null,
+    })),
   };
 }

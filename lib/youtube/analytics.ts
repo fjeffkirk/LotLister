@@ -1,5 +1,6 @@
+import {verifiedAnalyticsIds} from './ownership';
 import { pacificDay } from './observations';
-import { YOUTUBE_ANALYTICS_SCOPE, hasAnalyticsScope } from './config';
+import { revenueScope, YOUTUBE_ANALYTICS_SCOPE, hasAnalyticsScope } from './config';
 import { connectionStatus, getValidAccessToken, listConnections, type PublicConnection } from './connections';
 import { assertSameChannel, parseGoogleError } from './policy';
 import { YoutubeUserError } from './types';
@@ -378,7 +379,7 @@ export const reportNames = [
   'revenue',
 ] as const;
 export type ReportName = (typeof reportNames)[number];
-export const revenueScope = 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly';
+
 const WATCH = 'views,engagedViews,estimatedMinutesWatched';
 const reports: Record<ReportName, [string, string, string?]> = {
   videos: ['video', MCP_WATCH_METRICS, '-views'],
@@ -485,7 +486,7 @@ export function analyticsCoverage(rows: AnalyticsRow[], start: string, end: stri
     },
   };
 }
-export async function readMcpYoutubeAnalytics(accountId: string, input: YoutubeAnalyticsInput) {
+export async function readMcpYoutubeAnalytics(accountId: string, input: YoutubeAnalyticsInput, internal = false) {
   const params = mcpAnalyticsQuery(input);
   const connection = await connectionStatus(accountId, input.connectionId);
   assertSameChannel(connection.channelId, input.expectedChannelId);
@@ -503,6 +504,7 @@ export async function readMcpYoutubeAnalytics(accountId: string, input: YoutubeA
   };
   if (
     connection.status !== 'connected' ||
+    !connection.scopes.includes('https://www.googleapis.com/auth/youtube.readonly') ||
     !hasAnalyticsScope(connection.scopes.join(' ')) ||
     (report === 'revenue' && !connection.scopes.includes(revenueScope))
   ) {
@@ -515,9 +517,15 @@ export async function readMcpYoutubeAnalytics(accountId: string, input: YoutubeA
           : 'Reconnect this channel with read-only Analytics access.',
     } as const;
   }
+  if (videoIds.length && !internal) {
+    await verifiedAnalyticsIds(accountId, input.connectionId, connection.channelId, videoIds);
+  }
   const token = await getValidAccessToken(accountId, input.connectionId);
   // Google scopes the live query by channel and video. Reject unexpected responses as well.
-  const result = await queryReport(token, params);
+  const result = await queryReport(token, params).catch((error) => {
+    if (error instanceof YoutubeUserError) throw error;
+    throw new YoutubeUserError('analytics_unavailable', 'YouTube could not complete this report.');
+  });
   const fields = new Set([...params.metrics.split(','), ...params.dimensions.split(',')]);
   const rows: AnalyticsRow[] = (result.rows ?? []).map((row) => {
     const data: AnalyticsRow = Object.fromEntries([...fields].map((key) => [key, null]));
