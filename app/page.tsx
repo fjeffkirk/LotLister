@@ -543,7 +543,7 @@ export default function Home() {
                     Shopify est. profit <strong>{money(data.shopify.data.focus.net)}</strong>
                   </div>
                   <Link className="linker" href="/ads">
-                    Review ad spend →
+                    Review ad performance →
                   </Link>
                 </div>
               )}

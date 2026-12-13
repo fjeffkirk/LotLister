@@ -108,7 +108,7 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
   const commands = useMemo<Command[]>(() => {
     const pageCommands = Object.values(sources).flat();
     const navigation: Command[] = [
-      ...[['/','Store overview','home dashboard'],['/ops/production','Production','print sheet fulfillment'],['/ops/products','Products','price comparison'],['/reports','Sales reports','metrics'],['/ads','Ad spend','budget']].map(([href,label,keywords])=>({id:'go'+href,label,keywords,group:'General',icon:<LayersIcon/>,run:()=>router.push(href)})),
+      ...[['/','Store overview','home dashboard'],['/ops/production','Production','print sheet fulfillment'],['/ops/products','Products','price comparison'],['/reports','Sales reports','metrics'],['/ads','Ad Performance','ads spend roas cpa x meta shop campaigns']].map(([href,label,keywords])=>({id:'go'+href,label,keywords,group:'General',icon:<LayersIcon/>,run:()=>router.push(href)})),
       { id: 'nav-new-lot', label: 'Create a new lot', group: 'General', icon: <PlusIcon />, keywords: 'add', run: () => router.push('/lots?new=1') },
       { id: 'nav-lots', label: 'Card lots', group: 'General', icon: <LayersIcon />, keywords: 'listing cards ebay', run: () => router.push('/lots') },
       { id: 'nav-orders', label: 'Orders to ship', group: 'General', icon: <LayersIcon />, keywords: 'fulfillment packing', run: () => router.push('/ops/orders') },

@@ -36,7 +36,7 @@ const groups = [
     'Analytics',
     [
       ['/reports', 'Sales reports', 'reports'],
-      ['/ads', 'Ad spend', 'ads'],
+      ['/ads', 'Ad Performance', 'ads'],
       ['/youtube', 'YouTube', 'youtube'],
       ['/tiktok', 'TikTok ads', 'shop'],
     ],

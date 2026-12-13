@@ -846,3 +846,25 @@ model YoutubeMeter {
   calls Int
   @@id([day,category])
 }
+
+// One bounded, atomically replaced reporting window per store, account and feed.
+// Failed attempts retain the last successful window for clearly labelled stale reads.
+model AdReport {
+  workspace  String
+  source     String
+  account    String
+  snapshot   Json?
+  successAt  DateTime?
+  triedAt    DateTime?
+  error      String?
+  nextTry    DateTime @default(now())
+  lease      String?
+
+  @@id([workspace, source, account])
+}
+
+// OAuth credentials never appear in report rows or in the browser.
+model AdGrant {
+  identity String @id
+  sealed   String
+}

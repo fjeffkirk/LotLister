@@ -43,3 +43,6 @@ data/uploads/*
 # Database
 data/*.sqlite
 data/*.sqlite-journal
+
+# Private reconciliation inputs and encrypted reporting grant
+.ads-*.local*

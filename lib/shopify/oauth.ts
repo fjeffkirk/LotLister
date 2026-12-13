@@ -9,10 +9,13 @@ const MAX_AGE_SEC = 600;
 export { STATE_COOKIE, MAX_AGE_SEC };
 
 function defaultScopes() {
-  return (
+  const configured = (
     env.SHOPIFY_SCOPES ||
     "read_products,read_orders,read_inventory,read_locations,read_fulfillments,read_merchant_managed_fulfillment_orders,read_assigned_fulfillment_orders,read_third_party_fulfillment_orders,read_analytics"
   );
+  const scopes = new Set(configured.split(",").map(s=>s.trim()).filter(Boolean));
+  scopes.add("read_reports");
+  return Array.from(scopes).join(",");
 }
 
 export function getOAuthCallbackUrl() {

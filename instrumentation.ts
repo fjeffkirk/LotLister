@@ -21,5 +21,7 @@ export async function register() {
     startReports();
     const {startBulk}=await import('./lib/youtube/bulk');
     startBulk();
+    const { startAdReports } = await import("./lib/ad-performance/sync");
+    startAdReports();
   }
 }

@@ -12,7 +12,9 @@
     "db:deploy": "node scripts/db-migrate.mjs",
     "db:migrate": "prisma migrate dev",
     "db:studio": "prisma studio",
-    "postinstall": "prisma generate && prisma generate --schema prisma/legacy-sqlite.prisma"
+    "postinstall": "prisma generate && prisma generate --schema prisma/legacy-sqlite.prisma",
+    "ads:connect-x": "vite-node -c vitest.config.ts scripts/ads-x.ts",
+    "ads:verify": "vite-node -c vitest.config.ts scripts/ads-verify.ts"
   },
   "dependencies": {
     "@prisma/client": "^5.22.0",
