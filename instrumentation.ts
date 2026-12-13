@@ -15,5 +15,7 @@ export async function register() {
       console.error('Authorized completed-media cleanup did not complete; sources are preserved or marked for retry.', reason);
     });
     startYoutubeWorker();
+    const { startAnalytics } = await import('./lib/youtube/collector');
+    startAnalytics();
   }
 }

@@ -1,3 +1,4 @@
+import { pacificDay } from './observations';
 import { YOUTUBE_ANALYTICS_SCOPE, hasAnalyticsScope } from './config';
 import { connectionStatus, getValidAccessToken, listConnections, type PublicConnection } from './connections';
 import { assertSameChannel, parseGoogleError, redactSecrets } from './policy';
@@ -24,27 +25,30 @@ export interface AnalyticsDateRange {
 
 export interface AnalyticsReport {
   range: AnalyticsDateRange;
+  observedAt: string;
+  latestReturnedDate: string | null;
+  missingDates: string[];
   totals: {
-    views: number;
-    watchTimeMinutes: number;
-    averageViewDurationSeconds: number;
-    averageViewPercentage: number;
-    likes: number;
-    comments: number;
-    subscribersGained: number;
-    subscribersLost: number;
-    netSubscribers: number;
+    views: number | null;
+    watchTimeMinutes: number | null;
+    averageViewDurationSeconds: number | null;
+    averageViewPercentage: number | null;
+    likes: number | null;
+    comments: number | null;
+    subscribersGained: number | null;
+    subscribersLost: number | null;
+    netSubscribers: number | null;
   };
-  daily: Array<{ date: string; views: number; watchTimeMinutes: number; subscribersGained: number }>;
+  daily: Array<{ date: string; views: number | null; watchTimeMinutes: number | null; subscribersGained: number | null }>;
   videos: Array<{
     videoId: string;
     title: string;
-    views: number;
-    watchTimeMinutes: number;
-    averageViewDurationSeconds: number;
-    likes: number;
+    views: number | null;
+    watchTimeMinutes: number | null;
+    averageViewDurationSeconds: number | null;
+    likes: number | null;
   }>;
-  countries: Array<{ country: string; countryName: string; views: number; watchTimeMinutes: number }>;
+  countries: Array<{ country: string; countryName: string; views: number | null; watchTimeMinutes: number | null }>;
 }
 
 export type AnalyticsView =
@@ -63,7 +67,7 @@ export function analyticsDateRange(days: number, now = new Date()): AnalyticsDat
   if (!ANALYTICS_RANGES.includes(days as AnalyticsRange)) {
     throw new YoutubeUserError('invalid_range', 'Choose 7, 28, or 90 days.');
   }
-  const end = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  const end = new Date(pacificDay(now) + 'T00:00:00Z');
   end.setUTCDate(end.getUTCDate() - 1);
   const start = new Date(end);
   start.setUTCDate(start.getUTCDate() - (days - 1));
@@ -96,25 +100,26 @@ export function analyticsQueries(channelId: string, range: AnalyticsDateRange): 
   };
 }
 
-export function tableRows(table: ResultTable | null | undefined): Array<Record<string, string | number>> {
+export function tableRows(table: ResultTable | null | undefined): Array<Record<string, string | number | null>> {
   const headers = (table?.columnHeaders ?? []).map((header) => header.name || '');
   return (table?.rows ?? []).map((row) => {
-    const record: Record<string, string | number> = {};
+    const record: Record<string, string | number | null> = {};
     headers.forEach((name, index) => {
       if (!name) return;
       const value = row[index];
       if (typeof value === 'number' && Number.isFinite(value)) record[name] = value;
       else if (typeof value === 'string') record[name] = value;
-      else record[name] = 0;
+      else record[name] = null;
     });
     return record;
   });
 }
 
-function num(row: Record<string, string | number> | undefined, key: string): number {
+function num(row: Record<string, string | number | null> | undefined, key: string): number | null {
   const value = row?.[key];
+  if (value == null || value === '') return null;
   const parsed = typeof value === 'number' ? value : Number(value);
-  return Number.isFinite(parsed) ? parsed : 0;
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
 function countryName(code: string): string {
@@ -180,6 +185,9 @@ export function buildAnalyticsReport(input: {
   }).filter((country) => country.country);
   return {
     range: input.range,
+    observedAt: new Date().toISOString(),
+    latestReturnedDate: [...byDay.keys()].filter(Boolean).sort().at(-1) ?? null,
+    missingDates: daily.filter(d => !byDay.has(d.date)).map(d => d.date),
     totals: {
       views: num(total, 'views'),
       watchTimeMinutes: num(total, 'estimatedMinutesWatched'),
@@ -189,7 +197,7 @@ export function buildAnalyticsReport(input: {
       comments: num(total, 'comments'),
       subscribersGained: gained,
       subscribersLost: lost,
-      netSubscribers: gained - lost,
+      netSubscribers: gained == null || lost == null ? null : gained - lost,
     },
     daily,
     videos,
@@ -255,10 +263,11 @@ async function videoTitles(token: string, videoIds: string[]): Promise<Record<st
 
 export async function loadYoutubeAnalytics(accountId: string, connectionId: string | null, days: number, now = new Date()): Promise<AnalyticsView> {
   const connections = await listConnections(accountId);
-  if (connections.length === 0) return { state: 'empty', connections };
+  if (!connectionId && connections.length === 0) return { state: 'empty', connections };
   const requested = connectionId
     ? connections.find((connection) => connection.connectionId === connectionId)
     : undefined;
+  if (connectionId && !requested) throw new YoutubeUserError('not_found', 'Select a connected YouTube channel.');
   const selected = requested
     ?? connections.find((connection) => connection.status === 'connected')
     ?? connections[0];
@@ -332,11 +341,7 @@ export function mcpAnalyticsQuery(input: YoutubeAnalyticsInput, now = new Date()
     }
     return value.getTime();
   });
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(now);
-  const part = (type: string) => parts.find((p) => p.type === type)?.value;
-  const today = `${part('year')}-${part('month')}-${part('day')}`;
+  const today = pacificDay(now);
   if (dates[0] > dates[1] || dates[1] - dates[0] >= 90 * DAY_MS || endDate >= today) {
     throw new YoutubeUserError('invalid_range', 'Use an ordered window of at most 90 completed Pacific calendar days.');
   }

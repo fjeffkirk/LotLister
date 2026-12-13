@@ -26,6 +26,7 @@ export interface YoutubeVideo {
   id?: string;
   statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
   snippet?: {
+    publishedAt?: string;
     title?: string;
     description?: string;
     tags?: string[];
@@ -53,6 +54,7 @@ export interface YoutubeVideo {
     processingFailureReason?: string;
   };
   contentDetails?: {
+    duration?: string;
     hasCustomThumbnail?: boolean;
     regionRestriction?: {
       allowed?: string[];

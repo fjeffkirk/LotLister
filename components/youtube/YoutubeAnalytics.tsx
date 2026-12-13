@@ -11,23 +11,7 @@ interface Connection {
   status: string;
 }
 
-interface Report {
-  range: { startDate: string; endDate: string; days: number };
-  totals: {
-    views: number;
-    watchTimeMinutes: number;
-    averageViewDurationSeconds: number;
-    averageViewPercentage: number;
-    likes: number;
-    comments: number;
-    subscribersGained: number;
-    subscribersLost: number;
-    netSubscribers: number;
-  };
-  daily: Array<{ date: string; views: number; watchTimeMinutes: number; subscribersGained: number }>;
-  videos: Array<{ videoId: string; title: string; views: number; watchTimeMinutes: number; averageViewDurationSeconds: number; likes: number }>;
-  countries: Array<{ country: string; countryName: string; views: number; watchTimeMinutes: number }>;
-}
+type Report = import('../../lib/youtube/analytics').AnalyticsReport;
 
 type View =
   | { state: 'empty'; connections: Connection[] }
@@ -40,17 +24,20 @@ const RANGES = [7, 28, 90] as const;
 const STORAGE_KEY = 'lotlister.youtubeConnection';
 const numberFormat = new Intl.NumberFormat('en-US');
 
-function formatCount(value: number): string {
+function formatCount(value: number | null): string {
+  if (value == null) return '—';
   return numberFormat.format(Math.round(value));
 }
 
-function formatWatchTime(minutes: number): string {
+function formatWatchTime(minutes: number | null): string {
+  if (minutes == null) return '—';
   if (minutes < 90) return `${Math.round(minutes)} min`;
   const hours = minutes / 60;
   return hours < 100 ? `${hours.toFixed(1)} hr` : `${formatCount(hours)} hr`;
 }
 
-function formatDuration(seconds: number): string {
+function formatDuration(seconds: number | null): string {
+  if (seconds == null) return '—';
   const total = Math.max(0, Math.round(seconds));
   const minutes = Math.floor(total / 60);
   const remain = total % 60;
@@ -206,12 +193,12 @@ function Notice({ text, actionHref, action }: { text: string; actionHref: string
 }
 
 function ReportView({ report, channelId, loading }: { report: Report; channelId: string; loading: boolean }) {
-  const maxViews = Math.max(1, ...report.daily.map((day) => day.views));
+  const maxViews = Math.max(1, ...report.daily.map((day) => day.views ?? 0));
   const cards = [
     { label: 'Views', value: formatCount(report.totals.views) },
     { label: 'Watch time', value: formatWatchTime(report.totals.watchTimeMinutes) },
-    { label: 'Avg view', value: formatDuration(report.totals.averageViewDurationSeconds), hint: `${report.totals.averageViewPercentage.toFixed(1)}% of the video` },
-    { label: 'Subscribers', value: `${report.totals.netSubscribers >= 0 ? '+' : ''}${formatCount(report.totals.netSubscribers)}`, hint: `${formatCount(report.totals.subscribersGained)} gained · ${formatCount(report.totals.subscribersLost)} lost` },
+    { label: 'Avg view', value: formatDuration(report.totals.averageViewDurationSeconds), hint: `${report.totals.averageViewPercentage?.toFixed(1) ?? '—'}% of the video` },
+    { label: 'Subscribers', value: `${report.totals.netSubscribers != null && report.totals.netSubscribers >= 0 ? '+' : ''}${formatCount(report.totals.netSubscribers)}`, hint: `${formatCount(report.totals.subscribersGained)} gained · ${formatCount(report.totals.subscribersLost)} lost` },
     { label: 'Likes', value: formatCount(report.totals.likes) },
     { label: 'Comments', value: formatCount(report.totals.comments) },
   ];
@@ -231,14 +218,15 @@ function ReportView({ report, channelId, loading }: { report: Report; channelId:
       <section className="panel p-4 sm:p-5">
         <div className="flex items-baseline justify-between gap-3 mb-4">
           <h2 className="text-sm font-semibold text-white">Views by day</h2>
-          <p className="text-xs text-surface-500">{formatDay(report.range.startDate)} – {formatDay(report.range.endDate)} UTC</p>
+          <p className="text-xs text-surface-500">{formatDay(report.range.startDate)} – {formatDay(report.range.endDate)} PT</p>
         </div>
-        <div className="flex items-end gap-1 h-36" role="img" aria-label={`Daily views from ${report.range.startDate} to ${report.range.endDate}`}>
+        <p className="text-xs text-surface-400 mb-3">Latest reported day {report.latestReturnedDate ?? 'unavailable'} PT. {report.missingDates.length > 0 && 'Striped dates have no report yet.'}</p>
+        <div className="flex items-end gap-1 h-36"  role="img" aria-label={`Daily views from ${report.range.startDate} to ${report.range.endDate}`}>
           {report.daily.map((day) => (
             <div key={day.date} className="flex-1 min-w-0 h-full flex items-end" title={`${formatDay(day.date)}: ${formatCount(day.views)} views, ${formatWatchTime(day.watchTimeMinutes)} watch time`}>
               <div
                 className="w-full rounded-sm bg-primary-400/80"
-                style={{ height: `${Math.max(day.views > 0 ? 4 : 0, (day.views / maxViews) * 100)}%` }}
+                style={{ height: day.views == null ? '100%' : `${Math.max(day.views > 0 ? 4 : 0, (day.views / maxViews) * 100)}%`, background:day.views == null ? 'repeating-linear-gradient(135deg,#ffffff08 0 3px,#ffffff12 3px 5px)' : undefined }}
               />
             </div>
           ))}
@@ -253,7 +241,7 @@ function ReportView({ report, channelId, loading }: { report: Report; channelId:
         <section className="panel overflow-hidden">
           <h2 className="px-4 py-3 text-sm font-semibold text-white border-b border-white/[0.06]">Top videos</h2>
           {report.videos.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-surface-500">No video views in this range.</p>
+            <p className="px-4 py-6 text-sm text-surface-500">No video rows returned for this range.</p>
           ) : (
             <table className="w-full text-sm">
               <thead className="text-left text-xs text-surface-500">
@@ -285,7 +273,7 @@ function ReportView({ report, channelId, loading }: { report: Report; channelId:
         <section className="panel overflow-hidden">
           <h2 className="px-4 py-3 text-sm font-semibold text-white border-b border-white/[0.06]">Countries</h2>
           {report.countries.length === 0 ? (
-            <p className="px-4 py-6 text-sm text-surface-500">No country data in this range.</p>
+            <p className="px-4 py-6 text-sm text-surface-500">No country rows returned for this range.</p>
           ) : (
             <table className="w-full text-sm">
               <tbody>
@@ -302,7 +290,7 @@ function ReportView({ report, channelId, loading }: { report: Report; channelId:
       </div>
 
       <p className="text-xs text-surface-500 leading-5">
-        Numbers come from the YouTube Analytics API for channel {channelId}. The range ends yesterday because YouTube finishes a day after the fact, and it can still omit the newest days. Estimated revenue is not included.
+        Numbers come from the YouTube Analytics API for channel {channelId}. Reporting days follow Pacific time. Totals may cover a shorter period than requested. Revenue is excluded.
         {' '}
         <a href={`https://studio.youtube.com/channel/${encodeURIComponent(channelId)}/analytics`} className="text-primary-300 hover:text-white" target="_blank" rel="noreferrer">
           Compare in YouTube Studio

@@ -555,6 +555,7 @@ model SyncRun {
 // A LotLister account can connect more than one YouTube channel. Uploads name the row id
 // so a video cannot be sent to the wrong channel. Tokens are ciphertext, never returned by MCP.
 model YoutubeConnection {
+  tracker YoutubeTracker?
   id                    String    @id @default(cuid())
   userEmail             String
   channelId             String
@@ -745,4 +746,103 @@ model TiktokReviewRun {
   createdAt    DateTime @default(now())
 
   @@index([userEmail, createdAt])
+}
+
+// A connection is bound to one authenticated workspace and Google channel.
+// Deleting it removes only its private observations, never the upload records.
+model YoutubeTracker {
+  connectionId String @id
+  connection YoutubeConnection @relation(fields: [connectionId], references: [id], onDelete: Cascade)
+  enabled Boolean @default(true)
+  bulk Boolean @default(false)
+  startedAt DateTime @default(now())
+  heartbeat DateTime?
+  lastOk DateTime?
+  lastScan DateTime?
+  fullScan DateTime?
+  error String?
+  failures Int @default(0)
+  nextAt DateTime @default(now())
+  lease String?
+  leaseUntil DateTime?
+  reportsAt DateTime?
+  reportsLease DateTime?
+  reportError String?
+  batchRetryAt DateTime?
+  videos YoutubeTrackedVideo[]
+  reports YoutubeReport[]
+  studio YoutubeStudioEntry[]
+}
+
+model YoutubeTrackedVideo {
+  connectionId String
+  tracker YoutubeTracker @relation(fields: [connectionId], references: [connectionId], onDelete: Cascade)
+  videoId String
+  title String
+  visibility String
+  uploadStatus String?
+  region Json?
+  scheduledAt DateTime?
+  uploadedAt DateTime?
+  publishedAt DateTime?
+  firstPublicAt DateTime?
+  ambiguous Boolean @default(false)
+  seconds Float?
+  editSeconds Float?
+  topic String?
+  format String?
+  contentType String?
+  pinned Boolean @default(false)
+  preViews BigInt?
+  checkedAt DateTime
+  missingSince DateTime?
+  samples YoutubeObservation[]
+  @@id([connectionId, videoId])
+  @@index([connectionId, publishedAt])
+}
+
+model YoutubeObservation {
+  connectionId String
+  videoId String
+  video YoutubeTrackedVideo @relation(fields: [connectionId, videoId], references: [connectionId, videoId], onDelete: Cascade)
+  bucket DateTime
+  observedAt DateTime
+  source String
+  views BigInt?
+  likes BigInt?
+  comments BigInt?
+  @@id([connectionId,videoId,bucket])
+  @@index([connectionId,videoId,observedAt])
+}
+
+model YoutubeReport {
+  connectionId String
+  tracker YoutubeTracker @relation(fields: [connectionId], references: [connectionId], onDelete: Cascade)
+  videoId String
+  report String
+  period String
+  observedAt DateTime
+  payload Json
+  @@id([connectionId,videoId,report,period])
+  @@index([connectionId,report,observedAt])
+}
+
+model YoutubeStudioEntry {
+  connectionId String
+  tracker YoutubeTracker @relation(fields: [connectionId], references: [connectionId], onDelete: Cascade)
+  videoId String
+  window String
+  zone String
+  capturedAt DateTime
+  source String
+  payload Json
+  @@id([connectionId,videoId,window,capturedAt])
+  @@index([connectionId,capturedAt])
+}
+
+model YoutubeMeter {
+  day String
+  category String
+  calls Int
+  @@id([day,category])
 }

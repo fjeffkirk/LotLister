@@ -30,7 +30,7 @@ describe('YouTube analytics reports', () => {
     expect(() => assertGrantedScopes('https://www.googleapis.com/auth/youtube.readonly')).toThrow(/Reconnect/);
   });
 
-  it('ends the range on the previous UTC day and rejects other lengths', () => {
+  it('ends the range on the previous Pacific day and rejects other lengths', () => {
     expect(analyticsDateRange(28, NOW)).toEqual({ startDate: '2026-09-15', endDate: '2026-10-12', days: 28 });
     expect(analyticsDateRange(7, NOW).startDate).toBe('2026-10-06');
     expect(() => analyticsDateRange(30, NOW)).toThrow(/7, 28, or 90/);
@@ -68,7 +68,7 @@ describe('YouTube analytics reports', () => {
       },
       daily: {
         columnHeaders: [{ name: 'day' }, { name: 'views' }, { name: 'estimatedMinutesWatched' }, { name: 'subscribersGained' }],
-        rows: [['2026-10-05', 40, 20, 2]],
+        rows: [['2026-10-05', 40, 20, 2], ['2026-10-06',0,0,0]],
       },
       videos: {
         columnHeaders: [{ name: 'video' }, { name: 'views' }, { name: 'estimatedMinutesWatched' }, { name: 'averageViewDuration' }, { name: 'likes' }],
@@ -84,7 +84,9 @@ describe('YouTube analytics reports', () => {
     expect(report.totals.views).toBe(120);
     expect(report.daily).toHaveLength(7);
     expect(report.daily.find((day) => day.date === '2026-10-05')?.views).toBe(40);
-    expect(report.daily.find((day) => day.date === '2026-10-04')?.views).toBe(0);
+    expect(report.daily.find((day) => day.date === '2026-10-04')?.views).toBeNull();
+    expect(report.daily.find((day) => day.date === '2026-10-06')?.views).toBe(0);
+    expect(report.latestReturnedDate).toBe('2026-10-06');
     expect(report.videos[0]).toMatchObject({ title: 'Shop update', views: 40 });
     expect(report.countries[0].countryName).toBe('United States');
     expect(tableRows({ columnHeaders: [{ name: 'views' }], rows: undefined })).toEqual([]);

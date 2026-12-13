@@ -10,6 +10,7 @@ import './etsy-products';
 import './etsy-listings';
 import './shopify';
 import './youtube';
+import './youtube-live';
 import './youtube-comments';
 import './tiktok';
 

@@ -1,3 +1,4 @@
+import { videoSnapshot } from './live';
 import { randomBytes } from 'crypto';
 import { appendMediaChunk, finalizeMediaChunks, MAX_UPLOAD_CHUNK_BYTES, readChunkProgress, withMediaUploadLock } from './chunked-media';
 import { byteCount } from './byte-count';
@@ -258,7 +259,10 @@ async function ownedVideo(accountId: string, connectionId: string, videoId: stri
 export async function readVideo(accountId: string, connectionId: string, videoId: string) {
   return callYoutube(connectionId, async () => {
     const { connection, video } = await ownedVideo(accountId, connectionId, videoId);
-    return publicVideo(connection, video);
+    const current = publicVideo(connection, video);
+    const observations = current.privacyStatus === 'public'
+      ? await videoSnapshot(connection.id, videoId).catch(() => null) : null;
+    return { ...current, retrievedAt: new Date().toISOString(), observations };
   });
 }
 
@@ -374,6 +378,8 @@ function publicVideo(connection: { id: string; channelId: string; channelTitle: 
     containsSyntheticMedia: video.status?.containsSyntheticMedia ?? null,
     privacyStatus: video.status?.privacyStatus ?? null,
     publishAt: video.status?.publishAt ?? null,
+    publishedAt: video.status?.privacyStatus === 'public' ? video.snippet?.publishedAt ?? null : null,
+    duration: video.contentDetails?.duration ?? null,
     uploadStatus: video.status?.uploadStatus ?? null,
     processingStatus: video.processingDetails?.processingStatus ?? null,
     failureReason: video.status?.failureReason ?? null,
