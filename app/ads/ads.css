@@ -214,6 +214,14 @@
   overflow-wrap: anywhere;
   max-width: 100%;
 }
+.ap .ap-coverage .ap-health {
+  margin: 0 4px;
+}
+.ap .ap-scroll small a {
+  color: var(--blue);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .ap .ap-expand:hover,
 .ap .ap-expand span {
   color: var(--blue);
@@ -305,6 +313,16 @@
   .ap .ap-filters > * {
     flex: 1;
     max-width: 100%;
+  }
+  .ap .ap-panel .ap-filters input[type='search'] {
+    flex-basis: 100%;
+  }
+  .ap .ap-panel .ap-filters select {
+    flex-basis: 45%;
+    padding-inline: 8px;
+  }
+  .ap .ap-choices button {
+    padding-inline: 10px;
   }
   .ap .ap-scroll table {
     min-width: 675px;

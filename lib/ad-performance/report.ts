@@ -9,8 +9,22 @@ export const storeTimezone = 'America/New_York';
 export const windowDays = 30;
 export type Value = number | null;
 export type Measures = { spend: Value; purchases: Value; sales: Value };
-export type Campaign = Measures & { id: string; name: string; day: string };
-export type Snapshot = { zone: string; rows: Campaign[]; net: Record<string, Value> };
+export type AdContext = {
+  campaignId: string;
+  campaignName: string;
+  groupId: string;
+  groupName: string;
+  postId?: string;
+};
+export type DailyRow = Measures & { id: string; name: string; day: string; parent?: AdContext };
+export type Snapshot = {
+  zone: string;
+  rows: DailyRow[];
+  net: Record<string, Value>;
+  // Detail is a second view of the same delivery. Never fold it into rows.
+  ads?: DailyRow[];
+  adsRetryAt?: number;
+};
 export type Result = { data: Snapshot | null; at: string | null; issue: string | null; stale: boolean };
 export type Performance = { days: string[]; sources: Record<Feed, Result> };
 export const empty: Measures = { spend: null, purchases: null, sales: null };
@@ -45,9 +59,10 @@ export function platformDay(source: Result, day: string) {
 export function byPlatform(source: Result, days: string[]) {
   return aggregate(days.map((day) => platformDay(source, day)));
 }
-export function byCampaign(source: Result, days: string[]) {
-  const byId = new Map<string, Campaign[]>();
-  for (const row of source.data?.rows || []) {
+export function byEntity(source: Result, days: string[], level: 'campaign' | 'ad') {
+  const byId = new Map<string, DailyRow[]>();
+  const entries = level === 'ad' ? source.data?.ads : source.data?.rows;
+  for (const row of entries || []) {
     if (!days.includes(row.day)) continue;
     const rows = byId.get(row.id) || [];
     rows.push(row);
@@ -55,8 +70,44 @@ export function byCampaign(source: Result, days: string[]) {
   }
   return Array.from(byId, ([id, rows]) => {
     rows.sort((a, b) => a.day.localeCompare(b.day));
-    return { id, name: rows[rows.length - 1].name, rows, ...aggregate(rows) };
+    const { name, parent } = rows[rows.length - 1];
+    return { id, name, parent, rows, ...aggregate(rows) };
   }).sort((a, b) => (b.spend ?? -1) - (a.spend ?? -1));
+}
+
+// An account can contain spend outside the available ad breakdown. Show a
+// coverage warning instead of inventing rows or allocating that spend to ads.
+export function adCoverage(source: Result, days: string[]) {
+  if (source.stale) return 'Stale';
+  const ads = source.data?.ads?.filter((r) => days.includes(r.day));
+  if (!ads?.length) return 'Missing';
+  const groups = new Map<string, Value[]>();
+  for (const row of ads) {
+    const key = row.day + '/' + row.parent?.campaignId;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key)!.push(row.spend);
+  }
+  const reported = new Set<string>();
+  for (const row of source.data!.rows) {
+    if (!days.includes(row.day)) continue;
+    const key = row.day + '/' + row.id;
+    const spend = sum(groups.get(key) ?? []);
+    if (spend === null || row.spend === null || Math.round(spend / 10_000) !== Math.round(row.spend / 10_000))
+      return 'Partial';
+    groups.delete(key);
+    reported.add(row.day);
+  }
+  return groups.size || reported.size < days.length ? 'Partial' : 'Current';
+}
+export type SortMetric = keyof Measures | 'cpa' | 'roas';
+export function sortMetric(metric: SortMetric) {
+  const get = (row: Measures) => (metric === 'cpa' || metric === 'roas' ? rates(row)[metric] : row[metric]);
+  return (left: Measures, right: Measures) => {
+    const a = get(left),
+      b = get(right);
+    if (a === null || b === null) return Number(a === null) - Number(b === null);
+    return metric === 'cpa' ? a - b : b - a;
+  };
 }
 
 // This is the only cross-network calculation. Never combine purchase claims,

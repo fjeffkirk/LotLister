@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import {
   aggregate,
-  byCampaign,
+  byEntity,
+  adCoverage,
+  sortMetric,
   byPlatform,
   datesEnding,
   money,
@@ -35,6 +37,8 @@ const data: Snapshot = {
     sales: 50_000_000,
   })),
 };
+const parent = { campaignId: 'ad', campaignName: 'Winter', groupId: 'g1', groupName: 'Group' };
+const detail: Snapshot = { ...data, ads: data.rows.map((row) => ({ ...row, id: 'post', parent })) };
 const result = (): Result => ({
   stale: false,
   data: structuredClone(data),
@@ -87,10 +91,35 @@ describe('read-only performance', () => {
     const r = result();
     r.data!.rows[2].name = 'Updated';
     r.data!.rows.push({ ...data.rows[0], id: 'other' });
-    expect(byCampaign(r, days).map((c) => [c.name, c.rows.length])).toEqual([
+    expect(byEntity(r, days, 'campaign').map((c) => [c.name, c.rows.length])).toEqual([
       ['Updated', 3],
       ['Winter', 1],
     ]);
+  });
+  it('keeps same-name ads distinct and never adds detail to campaign or store spend', () => {
+    const x = result();
+    x.data!.ads = data.rows.flatMap((row) => [
+      { ...row, id: 'a1', parent, spend: row.spend! / 4, purchases: 1, sales: 1_000_000 },
+      { ...row, id: 'a2', parent, spend: (row.spend! * 3) / 4, purchases: 1, sales: 49_000_000 },
+    ]);
+    const report: Performance = { days, sources: { x, meta: result(), shop: result(), net: result() } };
+    expect(adCoverage(x, days)).toBe('Current');
+    const ads = byEntity(x, days, 'ad');
+    expect(ads.map((row) => row.id)).toEqual(['a2', 'a1']);
+    expect(ads[0].spend).toBe(45_000_000);
+    expect(ads.sort(sortMetric('cpa'))[0].id).toBe('a1');
+    expect(ads.sort(sortMetric('roas'))[0].id).toBe('a2');
+    expect(byEntity(x, days, 'campaign')).toHaveLength(1);
+    expect(overview(report, days).spend).toBe(180_000_000);
+    x.data!.ads.pop();
+    expect(adCoverage(x, days)).toBe('Partial');
+    expect(overview(report, days).spend).toBe(180_000_000);
+    x.data!.ads[1].spend = null;
+    expect(byEntity(x, days, 'ad').sort(sortMetric('spend')).at(-1)?.spend).toBeNull();
+    x.data!.ads = [];
+    expect(adCoverage(x, days)).toBe('Missing');
+    x.stale = true;
+    expect(adCoverage(x, days)).toBe('Stale');
   });
   it('restricts the install to its one reporting owner', () => {
     vi.stubEnv('EBAY_ALLOWED_USERS', 'seller,other');
@@ -174,10 +203,56 @@ describe('provider contracts', () => {
           paging: { next: 'https://example.invalid/leak', cursors: { after: 'cursor' } },
         }),
       )
-      .mockResolvedValueOnce(response({ data: [row(days[1])] }));
+      .mockResolvedValueOnce(response({ data: [row(days[1])] }))
+      .mockResolvedValueOnce(
+        response({
+          data: [
+            {
+              ...row(days[0]),
+              ad_id: '1',
+              ad_name: 'Clip',
+              adset_id: '10',
+              adset_name: 'Viewers',
+              spend: '5.01',
+              actions: [{ action_type: 'purchase', value: '2' }],
+              action_values: [{ action_type: 'purchase', value: '25.05' }],
+            },
+          ],
+          paging: { next: 'ignored', cursors: { after: 'adCursor' } },
+        }),
+      )
+      .mockResolvedValueOnce(
+        response({
+          data: [
+            {
+              ...row(days[0]),
+              ad_id: '2',
+              ad_name: 'Clip',
+              adset_id: '10',
+              adset_name: 'Viewers',
+              spend: '6.00',
+            },
+          ],
+        }),
+      );
     const result = await metaReport(days, '55', 'fake-authorization');
     expect(result.rows).toHaveLength(2);
     expect(result.rows[0].spend).toBe(11_010_000);
+    const adRequest = new URL(fetcher.mock.calls[3][0]).searchParams;
+    expect(adRequest.get('level')).toBe('ad');
+    expect(adRequest.has('after')).toBe(false);
+    expect(adRequest.get('fields')).toContain('ad_id,ad_name,adset_id,adset_name');
+    expect(new URL(fetcher.mock.calls[4][0]).searchParams.get('after')).toBe('adCursor');
+    expect(result.ads).toHaveLength(2);
+    expect(result.ads![0]).toMatchObject({
+      id: '1',
+      name: 'Clip',
+      parent: { campaignId: 'c', groupName: 'Viewers' },
+      spend: 5_010_000,
+      purchases: 2,
+      sales: 25_050_000,
+    });
+    expect(result.ads![1].purchases).toBeNull();
     const url = new URL(fetcher.mock.calls[2][0]);
     expect(url.host).toBe('graph.facebook.com');
     expect(url.searchParams.get('after')).toBe('cursor');
@@ -185,6 +260,39 @@ describe('provider contracts', () => {
     expect(url.searchParams.get('level')).toBe('campaign');
     expect(url.toString()).not.toContain('fake-authorization');
     expect(fetcher.mock.calls.every(([, args]) => !args.method && args.redirect === 'error')).toBe(true);
+  });
+  it('isolates failed ad pages from campaign totals and retries without exposing provider responses', async () => {
+    const row = {
+      account_id: '55',
+      date_start: days[0],
+      date_stop: days[0],
+      campaign_id: 'c',
+      campaign_name: 'demo',
+      spend: '15',
+    };
+    fetcher
+      .mockResolvedValueOnce(response({ account_id: '55', timezone_name: zone, currency: 'USD' }))
+      .mockResolvedValueOnce(response({ data: [row] }))
+      .mockResolvedValueOnce(
+        new Response('private details', { status: 429, headers: { 'Retry-After': '7200' } }),
+      );
+    const snapshot = await metaReport(days, '55', 'token');
+    expect(snapshot.ads).toBeUndefined();
+    expect(snapshot.rows[0].spend).toBe(15_000_000);
+    expect(snapshot.adsRetryAt).toBe(Date.now() + 7200000);
+    expect(JSON.stringify(snapshot)).not.toContain('private');
+    vi.spyOn(prisma.adReport, 'createMany').mockResolvedValue({ count: 1 });
+    const writes = vi.spyOn(prisma.adReport, 'updateMany').mockResolvedValue({ count: 1 });
+    await collect(
+      { workspace: 'test', source: 'meta', account: '55' },
+      new Date(),
+      new Date(Date.now() + 86400000),
+      async () => snapshot,
+    );
+    expect(writes.mock.calls.at(-1)?.[0]?.data).toMatchObject({
+      nextTry: new Date(Date.now() + 7200000),
+      snapshot,
+    });
   });
   it('rejects currency mismatches and incomplete pagination', async () => {
     fetcher.mockResolvedValueOnce(response({ account_id: '55', timezone_name: zone, currency: 'EUR' }));
@@ -213,6 +321,8 @@ describe('provider contracts', () => {
     const ids = Array.from({ length: 21 }, (_, i) => 'id' + i);
     fetcher.mockImplementation(async (url: string) => {
       const { pathname, searchParams: q } = new URL(url);
+      if (pathname.endsWith('active_entities') && q.get('entity') === 'PROMOTED_TWEET')
+        return response({ data: [] });
       if (pathname.endsWith('active_entities'))
         return response({
           data: ids.map((entity_id) => ({ entity_id, placements: ['ALL_ON_TWITTER', 'SPOTLIGHT'] })),
@@ -243,6 +353,67 @@ describe('provider contracts', () => {
     expect(
       fetcher.mock.calls.every(([url, args]) => url.startsWith('https://ads-api.x.com/12/') && !args.method),
     ).toBe(true);
+  });
+  it('joins X promoted IDs to ad groups and keeps separate delivery of the same post', async () => {
+    const post = '1234567890987654321';
+    fetcher.mockImplementation(async (url: string) => {
+      const { pathname, searchParams: q } = new URL(url);
+      const isAd = q.get('entity') === 'PROMOTED_TWEET';
+      if (pathname.endsWith('/active_entities'))
+        return response({
+          data: (isAd ? ['p1', 'p2'] : ['c']).map((entity_id) => ({
+            entity_id,
+            placements: ['ALL_ON_TWITTER'],
+          })),
+        });
+      if (pathname.endsWith('/campaigns'))
+        return response({ data: [{ id: 'c', name: 'Winter', currency: 'USD' }] });
+      if (pathname.endsWith('/promoted_tweets')) {
+        expect(q.get('promoted_tweet_ids')).toBe('p1,p2');
+        expect(q.get('with_deleted')).toBe('true');
+        return response({
+          data: [1, 2].map((i) => ({ id: 'p' + i, line_item_id: 'l' + i, tweet_id: post })),
+        });
+      }
+      if (pathname.endsWith('/line_items'))
+        return response({ data: [1, 2].map((i) => ({ id: 'l' + i, name: 'Group ' + i, campaign_id: 'c' })) });
+      if (pathname.endsWith('/tweets')) return response({ data: [{ id_str: post, text: 'Same  post' }] });
+      if (pathname.startsWith('/12/stats/')) {
+        expect(q.get('granularity')).toBe('DAY');
+        expect(q.get('metric_groups')).toBe('BILLING,WEB_CONVERSION');
+        return response({
+          time_series_length: 1,
+          data: q
+            .get('entity_ids')!
+            .split(',')
+            .map((id) => ({
+              id,
+              id_data: [
+                {
+                  metrics: {
+                    billed_charge_local_micro: [id === 'p1' ? 7 : id === 'p2' ? 5 : 12],
+                    conversion_purchases: { metric: [1], sale_amount: ['2.45'] },
+                  },
+                },
+              ],
+            })),
+        });
+      }
+      return response({ data: { id: 'abc', timezone: zone } });
+    });
+    const snapshot = await xReport([days[0]], 'abc', 'test');
+    expect(snapshot.rows).toHaveLength(1);
+    expect(snapshot.ads?.map((row) => [row.id, row.spend, row.parent?.groupName])).toEqual([
+      ['p1', 7, 'Group 1'],
+      ['p2', 5, 'Group 2'],
+    ]);
+    expect(snapshot.ads![0]).toMatchObject({
+      name: 'Same post',
+      parent: { campaignId: 'c', campaignName: 'Winter', postId: post },
+      sales: 2_450_000,
+      purchases: 1,
+    });
+    expect(fetcher.mock.calls.every(([, args]) => !args.method)).toBe(true);
   });
   it('requests only ads.read and offline.access and rotates encrypted single-use grants', async () => {
     vi.stubEnv('X_ADS_CLIENT_ID', 'id');
@@ -306,15 +477,13 @@ describe('provider contracts', () => {
         response({ data: { shopifyqlQuery: { parseErrors: ['no'], tableData: { rows: [] } } } }),
       );
     await expect(shopReport('shop', days, cfg)).rejects.toMatchObject({ code: 'incomplete' });
-    fetcher
-      .mockResolvedValueOnce(access('read_reports'))
-      .mockResolvedValueOnce(
-        response({
-          data: {
-            shopifyqlQuery: { parseErrors: [], tableData: { rows: [{ day: days[0], net_sales: '-4.25' }] } },
-          },
-        }),
-      );
+    fetcher.mockResolvedValueOnce(access('read_reports')).mockResolvedValueOnce(
+      response({
+        data: {
+          shopifyqlQuery: { parseErrors: [], tableData: { rows: [{ day: days[0], net_sales: '-4.25' }] } },
+        },
+      }),
+    );
     const actual = await shopReport('net', days, cfg);
     expect(actual.net[days[0]]).toBe(-4250000);
     expect(fetcher.mock.calls[2][1].body).toContain('FROM shop_campaign_insights');
@@ -336,16 +505,27 @@ it('fails reconciliation on inconsistent dates, missing campaigns, account misma
   const network = {
     account: 'test',
     zone,
-    days: Object.fromEntries(days.map((day, i) => [day, { ...totals(i), campaigns: { ad: totals(i) } }])),
+    days: Object.fromEntries(
+      days.map((day, i) => [
+        day,
+        { ...totals(i), campaigns: { ad: totals(i) }, ads: { post: { ...totals(i), campaignId: 'ad' } } },
+      ]),
+    ),
   };
   const raw = { x: network, meta: network, shop: network, net: Object.fromEntries(days.map((d) => [d, 1])) };
   const ref = comparison(raw);
-  expect(differences(ref, 'x', 'test', data)).toEqual([]);
-  expect(differences(ref, 'x', 'other', data)).toHaveLength(1);
+  expect(differences(ref, 'x', 'test', detail)).toEqual([]);
+  expect(differences(ref, 'x', 'other', detail)).toHaveLength(1);
+  expect(differences(ref, 'shop', 'test', data)).toEqual([]);
+  expect(differences(ref, 'meta', 'test', data)).toContain(days[0] + ' ad count');
+  ref.data.meta.days[days[0]].ads!.post.spend += 0.01;
+  expect(differences(ref, 'meta', 'test', detail)).toEqual([days[0] + ' ad post spend']);
+  ref.data.meta.days[days[0]].ads!.post.campaignId = 'other';
+  expect(differences(ref, 'meta', 'test', detail)).toContain(days[0] + ' unmatched ad post');
   ref.data.x.days[days[1]].spend += 0.01;
-  expect(differences(ref, 'x', 'test', data)).toEqual([days[1] + ' spend']);
+  expect(differences(ref, 'x', 'test', detail)).toEqual([days[1] + ' spend']);
   ref.data.x.days[days[0]].campaigns = {};
-  expect(differences(ref, 'x', 'test', data).length).toBeGreaterThan(1);
+  expect(differences(ref, 'x', 'test', detail).length).toBeGreaterThan(1);
   expect(() => comparison({ ...raw, net: {} })).toThrow();
   expect(() => comparison({ ...raw, shop: { ...network, days: {} } })).toThrow();
 });

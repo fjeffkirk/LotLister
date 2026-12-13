@@ -21,11 +21,22 @@ const totals = z
     roas: decimal.nullable(),
   })
   .strict();
+const adTotals = totals
+  .extend({
+    campaignId: z.string().min(1),
+    // Some ads have no reported conversion values. An explicitly blank
+    // dashboard cell must match a missing metric, never a numeric zero.
+    purchases: decimal.nullable(),
+    sales: decimal.nullable(),
+  })
+  .strict();
 const network = z
   .object({
     account: z.string().min(1),
     zone: z.string().min(1),
-    days: z.record(totals.extend({ campaigns: z.record(totals) }).strict()),
+    days: z.record(
+      totals.extend({ campaigns: z.record(totals), ads: z.record(adTotals).optional() }).strict(),
+    ),
   })
   .strict();
 const dashboard = z
@@ -72,7 +83,7 @@ export function differences(
   const expected = source === 'net' ? data.shop : data[source];
   if (expected.account !== account || expected.zone !== snapshot.zone)
     issues.push(source + ' account or timezone');
-  function checkMetrics(day: string, row: Measures, ref: z.infer<typeof totals>) {
+  function checkMetrics(day: string, row: Measures, ref: z.infer<typeof totals> | z.infer<typeof adTotals>) {
     const { cpa, roas } = rates(row);
     const dollars = (n: Value) => (n === null ? null : Math.round(n / 10_000) / 100);
     const actual = {
@@ -103,6 +114,20 @@ export function differences(
       const campaign = Object.hasOwn(dayRef.campaigns, row.id) ? dayRef.campaigns[row.id] : undefined;
       if (!campaign) issues.push(day + ' unmatched campaign ' + row.id);
       else checkMetrics(day + ' ' + row.id, row, campaign);
+    }
+    if (source === 'shop') continue;
+    const ads = snapshot.ads?.filter((row) => row.day === day) ?? [];
+    const expectedAds = dayRef.ads ?? {};
+    if (!ads.length || ads.length !== Object.keys(expectedAds).length) issues.push(day + ' ad count');
+    for (const ad of ads) {
+      const ref = Object.hasOwn(expectedAds, ad.id) ? expectedAds[ad.id] : undefined;
+      if (
+        !ref ||
+        ref.campaignId !== ad.parent?.campaignId ||
+        !Object.hasOwn(dayRef.campaigns, ref.campaignId)
+      ) {
+        issues.push(day + ' unmatched ad ' + ad.id);
+      } else checkMetrics(day + ' ad ' + ad.id, ad, ref);
     }
   }
   return issues;

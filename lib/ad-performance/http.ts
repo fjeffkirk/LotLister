@@ -1,5 +1,5 @@
 import { formatInTimeZone } from 'date-fns-tz';
-import type { Snapshot, Value } from './report';
+import type { DailyRow, Snapshot, Value } from './report';
 
 export class ReportError extends Error {
   constructor(
@@ -50,6 +50,30 @@ export function validateSnapshot(snapshot: Snapshot, days: string[]) {
     check(row.purchases === null || (Number.isFinite(row.purchases) && row.purchases >= 0));
   }
   check(Object.keys(snapshot.net).every((d) => days.includes(d)));
+  return snapshot;
+}
+
+// Campaigns remain authoritative even if a more detailed request fails.
+// Discard incomplete pages, avoid exposing upstream errors and retry the detail.
+export async function withAds(snapshot: Snapshot, days: string[], read: () => Promise<DailyRow[]>) {
+  validateSnapshot(snapshot, days);
+  try {
+    const ads = await read();
+    check(ads.length > 0 || !snapshot.rows.length);
+    validateSnapshot({ zone: snapshot.zone, rows: ads, net: {} }, days);
+    for (const ad of ads) {
+      required(ad.parent?.campaignId);
+      required(ad.parent?.campaignName);
+      required(ad.parent?.groupId);
+      required(ad.parent?.groupName);
+    }
+    snapshot.ads = ads;
+  } catch (error) {
+    snapshot.adsRetryAt = Math.max(
+      Date.now() + 60 * 60_000,
+      error instanceof ReportError ? error.retryAt : 0,
+    );
+  }
   return snapshot;
 }
 

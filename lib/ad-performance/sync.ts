@@ -122,7 +122,13 @@ export async function collect(key: Key, now: Date, next: Date, pull: () => Promi
     if (!snapshot.rows.length && !Object.keys(snapshot.net).length) throw new ReportError('incomplete');
     await prisma.adReport.updateMany({
       where: { ...key, lease },
-      data: { snapshot, successAt: now, nextTry: next, lease: null, error: null },
+      data: {
+        snapshot,
+        successAt: now,
+        nextTry: snapshot.adsRetryAt ? new Date(snapshot.adsRetryAt) : next,
+        lease: null,
+        error: null,
+      },
     });
   } catch (error) {
     const reason = error instanceof ReportError ? error : new ReportError('unavailable');
