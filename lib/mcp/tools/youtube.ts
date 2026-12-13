@@ -13,7 +13,7 @@ import {
   uploadStatus,
   connectionStatus,
 } from '../../youtube/service';
-import { readMcpYoutubeAnalytics } from '../../youtube/analytics';
+import { readMcpYoutubeAnalytics, reportNames } from '../../youtube/analytics';
 import { publicOrigin } from '../oauth';
 import { holdUnstartedUpload } from '../../youtube/jobs';
 import { channelInventory, deleteOutsideTopFive } from '../../youtube/cleanup';
@@ -25,7 +25,7 @@ const visibility = z.enum(['private', 'unlisted', 'public']);
 
 registerTool({
   name: 'youtube_analytics_get',
-  description: 'Read non-monetary YouTube Analytics for the exact connected owner channel. Videos: per-video views, engaged views, average view duration and percentage, watch time, subscribers and engagement for up to 25 IDs (or top 25 by views). Daily: date rows for the channel or one video. Retention: audience watch ratio and relative retention for one video. Use completed Pacific calendar dates. Data can lag; missing rows are not zero. No Studio-only swipe/feed metrics or revenue. Does not change videos.',
+  description: 'Read YouTube Analytics for this exact owner channel over completed Pacific dates. Use videos for up to 25 IDs, retention and retention_detail for one ID, other reports for one video or channel. Use nextStartIndex for more rows. Feed playbacks and traffic referrals are separate. Exposure and swipe rates require Studio import. Revenue requires separate monetary consent.',
   effect: 'youtube', readOnly: true, idempotent: true, openWorld: true,
   inputSchema: {
     type: 'object',
@@ -34,7 +34,7 @@ registerTool({
       expectedChannelId: { type: 'string', description: 'Exact owner channel ID from youtube_connections_list.' },
       startDate: { type: 'string', format: 'date' },
       endDate: { type: 'string', format: 'date' },
-      report: { type: 'string', enum: ['videos', 'daily', 'retention'] },
+      report: { type: 'string', enum: reportNames }, startIndex:{type:'integer',minimum:1,maximum:10000},
       videoIds: { type: 'array', items: { type: 'string' }, maxItems: 25, uniqueItems: true },
     },
     required: ['connectionId', 'expectedChannelId', 'startDate', 'endDate', 'report'],
@@ -44,7 +44,7 @@ registerTool({
     const input = z.object({
       connectionId, expectedChannelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/),
       startDate: z.string().length(10), endDate: z.string().length(10),
-      report: z.enum(['videos', 'daily', 'retention']),
+      report: z.enum(reportNames), startIndex:z.number().int().min(1).max(10000).optional(),
       videoIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{11}$/)).max(25).optional(),
     }).strict().parse(args);
     return readMcpYoutubeAnalytics(ctx.accountId, input);

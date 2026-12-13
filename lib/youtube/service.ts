@@ -261,7 +261,7 @@ export async function readVideo(accountId: string, connectionId: string, videoId
     const { connection, video } = await ownedVideo(accountId, connectionId, videoId);
     const current = publicVideo(connection, video);
     const observations = current.privacyStatus === 'public'
-      ? await videoSnapshot(connection.id, videoId).catch(() => null) : null;
+      ? await videoSnapshot(connection.id, videoId, connection.scopes.split(/\s+/).includes('https://www.googleapis.com/auth/yt-analytics.readonly')).catch(() => null) : null;
     return { ...current, retrievedAt: new Date().toISOString(), observations };
   });
 }

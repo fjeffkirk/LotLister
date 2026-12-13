@@ -1,7 +1,7 @@
 import { pacificDay } from './observations';
 import { YOUTUBE_ANALYTICS_SCOPE, hasAnalyticsScope } from './config';
 import { connectionStatus, getValidAccessToken, listConnections, type PublicConnection } from './connections';
-import { assertSameChannel, parseGoogleError, redactSecrets } from './policy';
+import { assertSameChannel, parseGoogleError } from './policy';
 import { YoutubeUserError } from './types';
 
 const ANALYTICS_API = 'https://youtubeanalytics.googleapis.com/v2/reports';
@@ -10,7 +10,8 @@ const DATA_API = 'https://www.googleapis.com/youtube/v3';
 export const ANALYTICS_RANGES = [7, 28, 90] as const;
 export type AnalyticsRange = (typeof ANALYTICS_RANGES)[number];
 
-const TOTAL_METRICS = 'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,subscribersGained,subscribersLost';
+const TOTAL_METRICS =
+  'views,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,likes,comments,subscribersGained,subscribersLost';
 const DAILY_METRICS = 'views,estimatedMinutesWatched,subscribersGained';
 const VIDEO_METRICS = 'views,estimatedMinutesWatched,averageViewDuration,likes';
 const COUNTRY_METRICS = 'views,estimatedMinutesWatched';
@@ -39,7 +40,12 @@ export interface AnalyticsReport {
     subscribersLost: number | null;
     netSubscribers: number | null;
   };
-  daily: Array<{ date: string; views: number | null; watchTimeMinutes: number | null; subscribersGained: number | null }>;
+  daily: Array<{
+    date: string;
+    views: number | null;
+    watchTimeMinutes: number | null;
+    subscribersGained: number | null;
+  }>;
   videos: Array<{
     videoId: string;
     title: string;
@@ -48,7 +54,12 @@ export interface AnalyticsReport {
     averageViewDurationSeconds: number | null;
     likes: number | null;
   }>;
-  countries: Array<{ country: string; countryName: string; views: number | null; watchTimeMinutes: number | null }>;
+  countries: Array<{
+    country: string;
+    countryName: string;
+    views: number | null;
+    watchTimeMinutes: number | null;
+  }>;
 }
 
 export type AnalyticsView =
@@ -89,7 +100,10 @@ export function assertAnalyticsChannelId(channelId: string): string {
   return channelId;
 }
 
-export function analyticsQueries(channelId: string, range: AnalyticsDateRange): Record<'totals' | 'daily' | 'videos' | 'countries', Record<string, string>> {
+export function analyticsQueries(
+  channelId: string,
+  range: AnalyticsDateRange,
+): Record<'totals' | 'daily' | 'videos' | 'countries', Record<string, string>> {
   const ids = `channel==${assertAnalyticsChannelId(channelId)}`;
   const window = { ids, startDate: range.startDate, endDate: range.endDate };
   return {
@@ -163,31 +177,35 @@ export function buildAnalyticsReport(input: {
       subscribersGained: num(row, 'subscribersGained'),
     };
   });
-  const videos = tableRows(input.videos).map((row) => {
-    const videoId = String(row.video ?? '');
-    return {
-      videoId,
-      title: input.titles[videoId] || videoId,
-      views: num(row, 'views'),
-      watchTimeMinutes: num(row, 'estimatedMinutesWatched'),
-      averageViewDurationSeconds: num(row, 'averageViewDuration'),
-      likes: num(row, 'likes'),
-    };
-  }).filter((video) => video.videoId);
-  const countries = tableRows(input.countries).map((row) => {
-    const country = String(row.country ?? '');
-    return {
-      country,
-      countryName: countryName(country),
-      views: num(row, 'views'),
-      watchTimeMinutes: num(row, 'estimatedMinutesWatched'),
-    };
-  }).filter((country) => country.country);
+  const videos = tableRows(input.videos)
+    .map((row) => {
+      const videoId = String(row.video ?? '');
+      return {
+        videoId,
+        title: input.titles[videoId] || videoId,
+        views: num(row, 'views'),
+        watchTimeMinutes: num(row, 'estimatedMinutesWatched'),
+        averageViewDurationSeconds: num(row, 'averageViewDuration'),
+        likes: num(row, 'likes'),
+      };
+    })
+    .filter((video) => video.videoId);
+  const countries = tableRows(input.countries)
+    .map((row) => {
+      const country = String(row.country ?? '');
+      return {
+        country,
+        countryName: countryName(country),
+        views: num(row, 'views'),
+        watchTimeMinutes: num(row, 'estimatedMinutesWatched'),
+      };
+    })
+    .filter((country) => country.country);
   return {
     range: input.range,
     observedAt: new Date().toISOString(),
     latestReturnedDate: [...byDay.keys()].filter(Boolean).sort().at(-1) ?? null,
-    missingDates: daily.filter(d => !byDay.has(d.date)).map(d => d.date),
+    missingDates: daily.filter((d) => !byDay.has(d.date)).map((d) => d.date),
     totals: {
       views: num(total, 'views'),
       watchTimeMinutes: num(total, 'estimatedMinutesWatched'),
@@ -209,31 +227,47 @@ export function explainAnalyticsHttp(status: number, body: string): YoutubeUserE
   const parsed = parseGoogleError(status, body);
   const raw = `${parsed.reason} ${body}`.toLowerCase();
   if (status === 401 || parsed.kind === 'reconnect_required') {
-    return new YoutubeUserError('reconnect_required', 'YouTube refused the access token. Reconnect this channel in settings.');
+    return new YoutubeUserError(
+      'reconnect_required',
+      'YouTube refused the access token. Reconnect this channel in settings.',
+    );
   }
-  if (raw.includes('accessnotconfigured') || raw.includes('service_disabled') || raw.includes('youtubeanalytics.googleapis.com')) {
+  if (
+    raw.includes('accessnotconfigured') ||
+    raw.includes('service_disabled') ||
+    raw.includes('youtubeanalytics.googleapis.com')
+  ) {
     return new YoutubeUserError(
       'analytics_api_disabled',
       'Enable the YouTube Analytics API on the same Google Cloud project as the OAuth client, then reload this tab.',
     );
   }
+  if (status === 429 || raw.includes('quotaexceeded') || raw.includes('ratelimitexceeded'))
+    return new YoutubeUserError('analytics_http_429', 'YouTube report requests are limited. Try later.');
   if (status === 403 || raw.includes('insufficient') || raw.includes('access_token_scope')) {
     return new YoutubeUserError(
       'analytics_scope_required',
       `Reconnect this channel and accept ${YOUTUBE_ANALYTICS_SCOPE}. The current connection can upload, and it cannot read Analytics yet.`,
     );
   }
-  return new YoutubeUserError(parsed.reason || 'youtube_error', redactSecrets(parsed.message));
+  return new YoutubeUserError(
+    'analytics_http_' + status,
+    'YouTube did not return the requested report. Check the selected filters and access.',
+  );
 }
 
 async function authed(url: string, token: string): Promise<Response> {
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${token}` },
     redirect: 'manual',
+    signal: AbortSignal.timeout(15000),
     cache: 'no-store',
   });
   if (response.status >= 300 && response.status < 400) {
-    throw new YoutubeUserError('upstream_redirect', 'YouTube returned a redirect. The access token was not forwarded.');
+    throw new YoutubeUserError(
+      'upstream_redirect',
+      'YouTube returned a redirect. The access token was not forwarded.',
+    );
   }
   return response;
 }
@@ -253,7 +287,7 @@ async function videoTitles(token: string, videoIds: string[]): Promise<Record<st
   const url = `${DATA_API}/videos?part=snippet&id=${encodeURIComponent(ids.join(','))}`;
   const response = await authed(url, token);
   if (!response.ok) return {};
-  const body = await response.json() as { items?: Array<{ id?: string; snippet?: { title?: string } }> };
+  const body = (await response.json()) as { items?: Array<{ id?: string; snippet?: { title?: string } }> };
   const titles: Record<string, string> = {};
   for (const item of body.items ?? []) {
     if (item.id && item.snippet?.title) titles[item.id] = item.snippet.title;
@@ -261,16 +295,20 @@ async function videoTitles(token: string, videoIds: string[]): Promise<Record<st
   return titles;
 }
 
-export async function loadYoutubeAnalytics(accountId: string, connectionId: string | null, days: number, now = new Date()): Promise<AnalyticsView> {
+export async function loadYoutubeAnalytics(
+  accountId: string,
+  connectionId: string | null,
+  days: number,
+  now = new Date(),
+): Promise<AnalyticsView> {
   const connections = await listConnections(accountId);
   if (!connectionId && connections.length === 0) return { state: 'empty', connections };
   const requested = connectionId
     ? connections.find((connection) => connection.connectionId === connectionId)
     : undefined;
   if (connectionId && !requested) throw new YoutubeUserError('not_found', 'Select a connected YouTube channel.');
-  const selected = requested
-    ?? connections.find((connection) => connection.status === 'connected')
-    ?? connections[0];
+  const selected =
+    requested ?? connections.find((connection) => connection.status === 'connected') ?? connections[0];
   if (!selected) {
     throw new YoutubeUserError('not_found', 'No YouTube connection with that id belongs to this account.');
   }
@@ -296,7 +334,9 @@ export async function loadYoutubeAnalytics(accountId: string, connectionId: stri
       queryReport(token, queries.videos),
       queryReport(token, queries.countries),
     ]);
-    const ids = tableRows(videos).map((row) => String(row.video ?? '')).filter(Boolean);
+    const ids = tableRows(videos)
+      .map((row) => String(row.video ?? ''))
+      .filter(Boolean);
     const titles = await videoTitles(token, ids);
     return {
       state: 'ready',
@@ -319,8 +359,46 @@ export async function loadYoutubeAnalytics(accountId: string, connectionId: stri
 }
 
 // Studio-only feed exposure/swipe metrics are not inferred from playback counts.
-const MCP_WATCH_METRICS = 'views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost,likes,comments,shares';
+const MCP_WATCH_METRICS =
+  'views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost,likes,comments,shares';
 const MCP_RETENTION_METRICS = 'audienceWatchRatio,relativeRetentionPerformance';
+export const reportNames = [
+  'videos',
+  'daily',
+  'retention',
+  'playback_locations',
+  'traffic_sources',
+  'content_types',
+  'device',
+  'country',
+  'subscribed',
+  'demographics',
+  'search_terms',
+  'retention_detail',
+  'revenue',
+] as const;
+export type ReportName = (typeof reportNames)[number];
+export const revenueScope = 'https://www.googleapis.com/auth/yt-analytics-monetary.readonly';
+const WATCH = 'views,engagedViews,estimatedMinutesWatched';
+const reports: Record<ReportName, [string, string, string?]> = {
+  videos: ['video', MCP_WATCH_METRICS, '-views'],
+  daily: ['day', MCP_WATCH_METRICS, 'day'],
+  retention: ['elapsedVideoTimeRatio', MCP_RETENTION_METRICS, 'elapsedVideoTimeRatio'],
+  retention_detail: [
+    'elapsedVideoTimeRatio',
+    MCP_RETENTION_METRICS + ',startedWatching,stoppedWatching,totalSegmentImpressions',
+    'elapsedVideoTimeRatio',
+  ],
+  playback_locations: ['day,insightPlaybackLocationType', WATCH, 'day,insightPlaybackLocationType'],
+  traffic_sources: ['day,insightTrafficSourceType', WATCH, 'day,insightTrafficSourceType'],
+  content_types: ['day,creatorContentType', WATCH, 'day,creatorContentType'],
+  device: ['deviceType', WATCH, '-views'],
+  country: ['country', WATCH, '-views'],
+  subscribed: ['subscribedStatus', WATCH, '-views'],
+  demographics: ['ageGroup,gender', 'viewerPercentage'],
+  search_terms: ['insightTrafficSourceDetail', WATCH, '-views'],
+  revenue: ['day', 'estimatedRevenue,monetizedPlaybacks', 'day'],
+};
 const DAY_MS = 86400000;
 
 export type YoutubeAnalyticsInput = {
@@ -328,7 +406,8 @@ export type YoutubeAnalyticsInput = {
   expectedChannelId: string;
   startDate: string;
   endDate: string;
-  report: 'videos' | 'daily' | 'retention';
+  report: ReportName;
+  startIndex?: number;
   videoIds?: string[];
 };
 
@@ -343,61 +422,141 @@ export function mcpAnalyticsQuery(input: YoutubeAnalyticsInput, now = new Date()
   });
   const today = pacificDay(now);
   if (dates[0] > dates[1] || dates[1] - dates[0] >= 90 * DAY_MS || endDate >= today) {
-    throw new YoutubeUserError('invalid_range', 'Use an ordered window of at most 90 completed Pacific calendar days.');
+    throw new YoutubeUserError(
+      'invalid_range',
+      'Use an ordered window of at most 90 completed Pacific calendar days.',
+    );
   }
-  if (videoIds.length > 25 || videoIds.some((id) => !/^[A-Za-z0-9_-]{11}$/.test(id))
-      || new Set(videoIds).size !== videoIds.length
-      || (report === 'retention' && videoIds.length !== 1)
-      || (report === 'daily' && videoIds.length > 1)) {
-    throw new YoutubeUserError('invalid_videos', 'Videos supports up to 25 unique IDs; daily supports one or none; retention requires exactly one.');
+  if (
+    videoIds.length > 25 ||
+    videoIds.some((id) => !/^[A-Za-z0-9_-]{11}$/.test(id)) ||
+    new Set(videoIds).size !== videoIds.length ||
+    (report.startsWith('retention') && videoIds.length !== 1) ||
+    (report !== 'videos' && videoIds.length > 1)
+  ) {
+    throw new YoutubeUserError(
+      'invalid_videos',
+      'Use up to 25 unique IDs for videos, exactly one for retention and at most one for other reports.',
+    );
   }
+  const [dimensions, metrics, sort] = reports[report];
   const query: Record<string, string> = {
-    ids: `channel==${assertAnalyticsChannelId(expectedChannelId)}`,
+    ids: 'channel==' + assertAnalyticsChannelId(expectedChannelId),
     startDate,
     endDate,
-    metrics: report === 'retention' ? MCP_RETENTION_METRICS : MCP_WATCH_METRICS,
-    dimensions: report === 'retention' ? 'elapsedVideoTimeRatio' : report === 'daily' ? 'day' : 'video',
-    sort: report === 'retention' ? 'elapsedVideoTimeRatio' : report === 'daily' ? 'day' : '-views',
+    dimensions,
+    metrics,
   };
-  if (videoIds.length) query.filters = `video==${videoIds.join(',')}`;
-  if (report === 'videos') query.maxResults = '25';
+  if (sort) query.sort = sort;
+  const filters = [];
+  if (videoIds.length) filters.push('video==' + videoIds.join(','));
+  if (report === 'search_terms') filters.push('insightTrafficSourceType==YT_SEARCH');
+  if (filters.length) query.filters = filters.join(';');
+  if (report === 'revenue') query.currency = 'USD';
+  if (report === 'videos' || report === 'search_terms') query.maxResults = '25';
+  else if (['country', 'playback_locations', 'traffic_sources', 'content_types'].includes(report))
+    query.maxResults = '200';
+  if ((input.startIndex ?? 1) > 1) {
+    if (!query.maxResults || report === 'search_terms')
+      throw new YoutubeUserError('invalid_page', 'This report has a single page.');
+    query.startIndex = String(input.startIndex);
+  }
   return query;
 }
-
+export type AnalyticsRow = Record<string, string | number | null>;
+export function analyticsCoverage(rows: AnalyticsRow[], start: string, end: string, dated: boolean) {
+  const days = [
+    ...new Set(rows.map((r) => r.day).filter((x): x is string => typeof x === 'string' && x >= start && x <= end)),
+  ].sort();
+  const missing: string[] = [];
+  if (dated && days.length)
+    for (let d = Date.parse(start); d <= Date.parse(end); d += DAY_MS) {
+      const date = isoDate(new Date(d));
+      if (!days.includes(date)) missing.push(date);
+    }
+  return {
+    latestReturnedDate: days.at(-1) ?? null,
+    coverage: {
+      firstDate: days[0] ?? null,
+      returnedDays: days.length,
+      requestedDays: dated ? 1 + (Date.parse(end) - Date.parse(start)) / DAY_MS : null,
+      missingDates: days.length ? missing : null,
+      state: !dated ? 'unknown' : !days.length ? 'no_data' : missing.length ? 'partial' : 'dates_returned',
+    },
+  };
+}
 export async function readMcpYoutubeAnalytics(accountId: string, input: YoutubeAnalyticsInput) {
   const params = mcpAnalyticsQuery(input);
   const connection = await connectionStatus(accountId, input.connectionId);
   assertSameChannel(connection.channelId, input.expectedChannelId);
+  const { report, startDate, endDate, startIndex = 1, videoIds = [] } = input;
   const base = {
     connectionId: connection.connectionId,
     channelId: connection.channelId,
-    report: input.report,
-    startDate: input.startDate,
-    endDate: input.endDate,
+    report,
+    startDate,
+    endDate,
     dateTimeZone: 'America/Los_Angeles',
-    videoIds: input.videoIds ?? [],
+    videoIds,
+    source: 'analytics_api',
+    requestedWindow: { startDate, endDate },
   };
-  if (connection.status !== 'connected' || !hasAnalyticsScope(connection.scopes.join(' '))) {
-    return { ...base, state: 'reconnect_required', message: 'Reconnect this channel in LotLister Settings → YouTube and accept read-only YouTube Analytics access.' };
+  if (
+    connection.status !== 'connected' ||
+    !hasAnalyticsScope(connection.scopes.join(' ')) ||
+    (report === 'revenue' && !connection.scopes.includes(revenueScope))
+  ) {
+    return {
+      ...base,
+      state: 'reconnect_required',
+      message:
+        report === 'revenue'
+          ? 'Partner channels require separate revenue consent.'
+          : 'Reconnect this channel with read-only Analytics access.',
+    } as const;
   }
   const token = await getValidAccessToken(accountId, input.connectionId);
+  // Google scopes the live query by channel and video. Reject unexpected responses as well.
   const result = await queryReport(token, params);
-  const fields = new Set([...params.metrics.split(','), params.dimensions]);
-  const rows = (result.rows ?? []).map(row => Object.fromEntries(
-    (result.columnHeaders ?? []).flatMap(({ name }, i) => {
-      if (!name || !fields.has(name)) return [];
-      const value = row[i];
-      return [[name, (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'string' ? value : null]];
-    }),
-  ));
+  const fields = new Set([...params.metrics.split(','), ...params.dimensions.split(',')]);
+  const rows: AnalyticsRow[] = (result.rows ?? []).map((row) => {
+    const data: AnalyticsRow = Object.fromEntries([...fields].map((key) => [key, null]));
+    (result.columnHeaders ?? []).forEach(({ name }, i) => {
+      if (!name || !fields.has(name)) return;
+      const v = row[i];
+      data[name] = (typeof v === 'number' && Number.isFinite(v)) || typeof v === 'string' ? v : null;
+    });
+    if (data.video && videoIds.length && !videoIds.includes(String(data.video)))
+      throw new YoutubeUserError('invalid_item', 'Unexpected video.');
+    if (report === 'daily' || report === 'videos')
+      data.netSubscribers =
+        typeof data.subscribersGained === 'number' && typeof data.subscribersLost === 'number'
+          ? data.subscribersGained - data.subscribersLost
+          : null;
+    return data;
+  });
+  const observedAt = new Date().toISOString();
+  const info = analyticsCoverage(rows, startDate, endDate, params.dimensions.split(',').includes('day'));
+  const next =
+    report !== 'search_terms' && params.maxResults && rows.length === Number(params.maxResults)
+      ? startIndex + rows.length
+      : null;
   return {
-    ...base, state: rows.length ? 'ready' : 'no_data', asOf: new Date().toISOString(),
-    latestReturnedDate: input.report === 'daily' ? rows.at(-1)?.day ?? null : null,
+    ...base,
+    ...info,
+    state: !rows.length ? 'no_data' : next || info.coverage.state === 'partial' ? 'partial' : 'ready',
+    actualWindow: { from: info.coverage.firstDate, to: info.latestReturnedDate },
+    observedAt,
+    lastSuccessfulFetchAt: observedAt,
+    asOf: observedAt,
+    startIndex,
+    nextStartIndex: next,
     rows,
     notes: [
-      'Google may delay or omit rows. Missing rows are not zero and requested endDate is not proof of data freshness.',
-      'Video report returns at most 25 rows. Without explicit IDs it is ranked by views, not upload time.',
-      'This API does not return Studio stayed-to-watch, swipe-away, shown-in-feed, or revenue in this tool. Do not infer them.',
+      'Dates are Pacific. Delayed or omitted rows stay unknown. Date coverage describes this page only.',
+      ...(report === 'videos' ? ['Without video IDs results are ranked by views.'] : []),
+      ...(report === 'revenue' ? ['Estimated USD, subject to revision.'] : []),
+      'SHORTS_FEED counts playback location. SHORTS counts swipe referrals. Never add them or infer Studio exposure or swipe percentages.',
     ],
   };
 }

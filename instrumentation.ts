@@ -17,5 +17,7 @@ export async function register() {
     startYoutubeWorker();
     const { startAnalytics } = await import('./lib/youtube/collector');
     startAnalytics();
+    const { startReports } = await import('./lib/youtube/sync');
+    startReports();
   }
 }
