@@ -1,6 +1,6 @@
 import { YOUTUBE_ANALYTICS_SCOPE, hasAnalyticsScope } from './config';
-import { getValidAccessToken, listConnections, type PublicConnection } from './connections';
-import { parseGoogleError, redactSecrets } from './policy';
+import { connectionStatus, getValidAccessToken, listConnections, type PublicConnection } from './connections';
+import { assertSameChannel, parseGoogleError, redactSecrets } from './policy';
 import { YoutubeUserError } from './types';
 
 const ANALYTICS_API = 'https://youtubeanalytics.googleapis.com/v2/reports';
@@ -307,4 +307,92 @@ export async function loadYoutubeAnalytics(accountId: string, connectionId: stri
     }
     throw error;
   }
+}
+
+// Studio-only feed exposure/swipe metrics are not inferred from playback counts.
+const MCP_WATCH_METRICS = 'views,engagedViews,estimatedMinutesWatched,averageViewDuration,averageViewPercentage,subscribersGained,subscribersLost,likes,comments,shares';
+const MCP_RETENTION_METRICS = 'audienceWatchRatio,relativeRetentionPerformance';
+const DAY_MS = 86400000;
+
+export type YoutubeAnalyticsInput = {
+  connectionId: string;
+  expectedChannelId: string;
+  startDate: string;
+  endDate: string;
+  report: 'videos' | 'daily' | 'retention';
+  videoIds?: string[];
+};
+
+export function mcpAnalyticsQuery(input: YoutubeAnalyticsInput, now = new Date()): Record<string, string> {
+  const { expectedChannelId, startDate, endDate, report, videoIds = [] } = input;
+  const dates = [startDate, endDate].map((date) => {
+    const value = new Date(date + 'T00:00:00Z');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(value.getTime()) || isoDate(value) !== date) {
+      throw new YoutubeUserError('invalid_range', 'Use valid calendar dates in YYYY-MM-DD format.');
+    }
+    return value.getTime();
+  });
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/Los_Angeles', year: 'numeric', month: '2-digit', day: '2-digit',
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((p) => p.type === type)?.value;
+  const today = `${part('year')}-${part('month')}-${part('day')}`;
+  if (dates[0] > dates[1] || dates[1] - dates[0] >= 90 * DAY_MS || endDate >= today) {
+    throw new YoutubeUserError('invalid_range', 'Use an ordered window of at most 90 completed Pacific calendar days.');
+  }
+  if (videoIds.length > 25 || videoIds.some((id) => !/^[A-Za-z0-9_-]{11}$/.test(id))
+      || new Set(videoIds).size !== videoIds.length
+      || (report === 'retention' && videoIds.length !== 1)
+      || (report === 'daily' && videoIds.length > 1)) {
+    throw new YoutubeUserError('invalid_videos', 'Videos supports up to 25 unique IDs; daily supports one or none; retention requires exactly one.');
+  }
+  const query: Record<string, string> = {
+    ids: `channel==${assertAnalyticsChannelId(expectedChannelId)}`,
+    startDate,
+    endDate,
+    metrics: report === 'retention' ? MCP_RETENTION_METRICS : MCP_WATCH_METRICS,
+    dimensions: report === 'retention' ? 'elapsedVideoTimeRatio' : report === 'daily' ? 'day' : 'video',
+    sort: report === 'retention' ? 'elapsedVideoTimeRatio' : report === 'daily' ? 'day' : '-views',
+  };
+  if (videoIds.length) query.filters = `video==${videoIds.join(',')}`;
+  if (report === 'videos') query.maxResults = '25';
+  return query;
+}
+
+export async function readMcpYoutubeAnalytics(accountId: string, input: YoutubeAnalyticsInput) {
+  const params = mcpAnalyticsQuery(input);
+  const connection = await connectionStatus(accountId, input.connectionId);
+  assertSameChannel(connection.channelId, input.expectedChannelId);
+  const base = {
+    connectionId: connection.connectionId,
+    channelId: connection.channelId,
+    report: input.report,
+    startDate: input.startDate,
+    endDate: input.endDate,
+    dateTimeZone: 'America/Los_Angeles',
+    videoIds: input.videoIds ?? [],
+  };
+  if (connection.status !== 'connected' || !hasAnalyticsScope(connection.scopes.join(' '))) {
+    return { ...base, state: 'reconnect_required', message: 'Reconnect this channel in LotLister Settings → YouTube and accept read-only YouTube Analytics access.' };
+  }
+  const token = await getValidAccessToken(accountId, input.connectionId);
+  const result = await queryReport(token, params);
+  const fields = new Set([...params.metrics.split(','), params.dimensions]);
+  const rows = (result.rows ?? []).map(row => Object.fromEntries(
+    (result.columnHeaders ?? []).flatMap(({ name }, i) => {
+      if (!name || !fields.has(name)) return [];
+      const value = row[i];
+      return [[name, (typeof value === 'number' && Number.isFinite(value)) || typeof value === 'string' ? value : null]];
+    }),
+  ));
+  return {
+    ...base, state: rows.length ? 'ready' : 'no_data', asOf: new Date().toISOString(),
+    latestReturnedDate: input.report === 'daily' ? rows.at(-1)?.day ?? null : null,
+    rows,
+    notes: [
+      'Google may delay or omit rows. Missing rows are not zero and requested endDate is not proof of data freshness.',
+      'Video report returns at most 25 rows. Without explicit IDs it is ranked by views, not upload time.',
+      'This API does not return Studio stayed-to-watch, swipe-away, shown-in-feed, or revenue in this tool. Do not infer them.',
+    ],
+  };
 }
