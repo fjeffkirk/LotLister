@@ -12,7 +12,7 @@ import {
   type Demand,
 } from '@/lib/operations';
 import { useStore } from '@/components/ops/Workspace';
-import { Drawer, Head, Photo, Search, Seg, Status, Variant, useParam } from '@/components/ops/Ui';
+import { Drawer, Head, Photo, Search, Seg, Status, Variant, useParamState } from '@/components/ops/Ui';
 import { Icon } from '@/components/ops/Icon';
 
 function packs(rows: Demand[]) {
@@ -118,8 +118,7 @@ export default function Production() {
   const [basis, setBasis] = useState<'due' | 'placed'>('due'),
     [day, setDay] = useState('*');
   const [category, setCategory] = useState('All items');
-  const initial = useParam('q');
-  const [q, setQ] = useState(initial);
+  const [q, setQ] = useParamState('q', '');
   const [selected, select] = useState('');
   const kind = (r: Demand) => (r.issue ? 'Review' : r.family === 'Pick & pack' ? 'Pick & pack' : '3D prints');
   const basisLabel = basis === 'due' ? 'Fulfill by' : 'Order date';

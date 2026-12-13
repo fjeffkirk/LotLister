@@ -3,13 +3,12 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { channels, dateLabel, matches, sum } from '@/lib/operations';
 import { useStore } from '@/components/ops/Workspace';
-import { Drawer, Head, Photo, Search, Seg, Status, StoreName, useParam } from '@/components/ops/Ui';
+import { Drawer, Head, Photo, Search, Seg, Status, StoreName, useParamState } from '@/components/ops/Ui';
 import { Icon } from '@/components/ops/Icon';
 
 export default function Orders() {
   const { orders, rows, today, available, loading } = useStore();
-  const param = useParam('filter');
-  const [filter, set] = useState(param || 'All');
+  const [filter, set] = useParamState('filter', 'All');
   const [q, setQ] = useState('');
   const [selected, select] = useState('');
   const list = orders

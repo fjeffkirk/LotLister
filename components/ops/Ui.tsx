@@ -1,6 +1,7 @@
 'use client';
 import Link from 'next/link';
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useSearchParams } from 'next/navigation';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { channels, type Channel, type Demand } from '@/lib/operations';
 import { Icon } from './Icon';
 import { useStore } from './Workspace';
@@ -126,8 +127,11 @@ export function Variant({ item }: { item: Demand }) {
     </>
   );
 }
-export function useParam(key: string) {
-  // Read query strings after navigation, including back/forward navigation.
-  const url = typeof window === 'undefined' ? null : new URL(window.location.href);
-  return url?.searchParams.get(key) || '';
+// Next may render a destination before the address bar updates. Use the router's
+// destination parameters for first render as well as history navigation.
+export function useParamState(key: string, fallback: string) {
+  const initial = useSearchParams().get(key) || fallback;
+  const [value, change] = useState(initial);
+  useEffect(() => change(initial), [initial]);
+  return [value, change] as const;
 }

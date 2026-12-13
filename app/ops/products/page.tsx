@@ -1,13 +1,12 @@
 'use client';
 import { useState } from 'react';
 import { channels, stores, matches, money, onDemand } from '@/lib/operations';
-import { Head, Photo, Search, Seg, Status, useParam } from '@/components/ops/Ui';
+import { Head, Photo, Search, Seg, Status, useParamState } from '@/components/ops/Ui';
 import { useStore } from '@/components/ops/Workspace';
 
 export default function Products() {
   const { listings, available, loading } = useStore();
-  const filter = useParam('filter');
-  const [view, set] = useState(filter || 'All'),
+  const [view, set] = useParamState('filter', 'All'),
     [q, setQ] = useState(''),
     [limit, more] = useState(75);
   const results = listings.filter(
