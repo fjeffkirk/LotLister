@@ -1,5 +1,6 @@
 /** Price math and eBay listing parsing. No network and no tokens. */
 
+import {variationValues} from './ebay-variants';
 import { decodeXml } from './ebay';
 
 /** Categories LotLister itself lists into. Leaf names are classified from the category name eBay returns. */
@@ -8,6 +9,7 @@ const CERTAIN_CARD_CATEGORY_IDS = new Set(['261328', '183454', '183050']);
 export type CardCategory = 'card' | 'uncertain' | 'other';
 
 export interface ListingVariation {
+  variant?: string;
   id: string;
   sku: string | null;
   price: number;
@@ -223,7 +225,9 @@ export function parseActiveListingsXml(xml: string): { listings: ActiveListing[]
       const body = variationMatch[1];
       const sku = tag(body, 'SKU') || null;
       const variationPrice = moneyTag(body, 'StartPrice') ?? moneyTag(body, 'CurrentPrice');
+      const option=variationValues(body);
       variations.push({
+        ...(option ? {variant:option} : {}),
         id: sku || `${itemId}#${variations.length + 1}`,
         sku,
         price: variationPrice?.amount ?? 0,

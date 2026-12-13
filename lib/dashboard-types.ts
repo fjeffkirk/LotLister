@@ -20,6 +20,8 @@ export interface SalesSummary {
   avgItemPrice: number;
   /** Gross per local calendar day, oldest first. */
   daily: number[];
+  dailyOrders?: number[];
+  dailyUnits?: number[];
 }
 
 export interface PlayerStat {
@@ -48,7 +50,7 @@ export interface SalesData {
   /** Stats for the range currently selected on the dashboard, including Today, Yesterday, and custom. */
   focus?: RangeStats;
   /** The matching stretch immediately before `focus`, used for the percent change. */
-  prior?: { gross: number; net: number; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; gross: number; net: number; orders: number; units: number };
   recent: RecentSale[];
   /** Sold listings whose player name has not been looked up yet (picked up on a later load). */
   pendingLookups: number;
@@ -89,8 +91,10 @@ export interface ShopifyRangeStats {
   /** Postage we pay on qualifying free-shipping orders. */
   postage: number;
   daily: number[];
+  dailyOrders?: number[];
+  dailyUnits?: number[];
   /** The matching stretch immediately before this range. */
-  prior?: { revenue: number; net: number; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; revenue: number; net: number; orders: number; units: number };
   change: {
     revenue: PeriodChange;
     net: PeriodChange;
@@ -145,6 +149,7 @@ export interface EtsyRecentSale {
 }
 
 export interface EtsyData {
+  dailyWithShipping?: number[];
   state: 'ok' | 'not_connected';
   shop: string | null;
   /** Item sales, before shipping and tax. */
@@ -163,11 +168,14 @@ export interface EtsyData {
   units: number;
   unshipped: number;
   daily: number[];
-  prior?: { revenue: number; profit: number | null; orders: number; units: number };
+  dailyOrders?: number[];
+  dailyUnits?: number[];
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; shipping?: number; revenue: number; profit: number | null; orders: number; units: number };
   recent: EtsyRecentSale[];
 }
 
 export interface DashboardData {
+  spend?: {shop:Record<string,number>|null;estimate:{name:string;value:number}[]|null}|null;
   state: 'ok' | 'not_configured' | 'not_connected';
   account: string | null;
   fetchedAt: string;

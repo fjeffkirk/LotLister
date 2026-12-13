@@ -1,3 +1,6 @@
+import { ShopifyClient } from '@/lib/shopify/client';
+import { getAllAdBudgetData } from '@/lib/queries/ad-budget';
+import { dateKey, reportedSpend } from '@/lib/operations';
 import { NextRequest, NextResponse } from 'next/server';
 import { fromZonedTime } from 'date-fns-tz';
 import { getUserEmail } from '../../../lib/auth';
@@ -5,6 +8,19 @@ import { DateRangeKey, rangeToDates } from '../../../lib/dates';
 import { getDashboardData } from '../../../lib/ebay-dashboard';
 import { getEtsyDashboard } from '../../../lib/etsy';
 import { getShopifyDashboard } from '../../../lib/shopify-dashboard';
+
+async function adBreakdown(from:Date,to:Date) {
+  const q = 'FROM shop_campaign_insights SHOW shop_campaign_ad_spend TIMESERIES day SINCE '+dateKey(from)+' UNTIL '+dateKey(to);
+  const [report,budget]=await Promise.all([
+    new ShopifyClient().shopifyqlQuery(q),
+    getAllAdBudgetData(from,to,from,to)
+  ]);
+  const daily=reportedSpend(report?.rows);
+  return {
+    shop:daily,
+    estimate:budget.dailyBudget==null?null:budget.dailySpend
+  };
+}
 
 export const dynamic = 'force-dynamic';
 
@@ -41,13 +57,14 @@ export async function GET(request: NextRequest) {
   const window = dashboardWindow(request);
 
   try {
-    const [ebay, shopify, etsy] = await Promise.all([
+    const [ebay, shopify, etsy, spend] = await Promise.all([
       getDashboardData(userEmail, tzOffsetMinutes, window),
       getShopifyDashboard(window),
       getEtsyDashboard(userEmail, window),
+      request.nextUrl.searchParams.get('ads')==='1' ? adBreakdown(window.from,window.to).catch(()=>null) : undefined,
     ]);
     return NextResponse.json(
-      { success: true, data: { ...ebay, shopify, etsy } },
+      { success: true, data: { ...ebay, shopify, etsy, spend } },
       { headers: { 'Cache-Control': 'no-store' } }
     );
   } catch (error) {

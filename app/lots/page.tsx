@@ -4,8 +4,6 @@ import { useState, useEffect, useMemo } from 'react';
 import Link from 'next/link';
 import { LotWithCount } from '../../lib/types';
 import { COMPLETED_DELETE_DAYS, lotDeletesAt, MAX_LOT_AGE_DAYS } from '../../lib/card-fields';
-import { AppHeader } from '../../components/ui/AppHeader';
-import { EbayOverview } from '../../components/dashboard/EbayOverview';
 import {
   CheckCircleIcon,
   ClockIcon,
@@ -160,14 +158,7 @@ export default function LotsPage() {
 
   return (
     <div className="min-h-screen">
-      <AppHeader
-        actions={
-          <button onClick={() => setShowCreateModal(true)} className="btn btn-primary px-3 sm:px-4" aria-label="New lot">
-            <PlusIcon size={16} strokeWidth={2.25} />
-            <span className="hidden sm:inline">New lot</span>
-          </button>
-        }
-      />
+
 
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10">
         {error && (
@@ -179,18 +170,14 @@ export default function LotsPage() {
           </div>
         )}
 
-        <div className="mb-6">
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">Dashboard</h1>
-          <p className="mt-1 text-sm text-surface-400">Sales and shipping across eBay and Shopify, then the lots you are listing.</p>
-        </div>
-
-        <EbayOverview />
-
-        <div className="mt-12 mb-6 flex flex-wrap items-end justify-between gap-x-6 gap-y-3 border-t border-white/[0.06] pt-8">
+        <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
           <div>
-            <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-white">Your lots</h2>
-            <p className="mt-1 text-sm text-surface-400">Photograph, fill in, and list whole lots of cards at once.</p>
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">Card lots</h1>
+            <p className="mt-1 text-sm text-surface-400">Import photos, review card details and list on eBay.</p>
           </div>
+          <button onClick={() => setShowCreateModal(true)} className="btn btn-primary"><PlusIcon size={16}/> New lot</button>
+        </div>
+        <div className="mb-6">
           {!loading && lots.length > 0 && (
             <dl className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
               <LotStat icon={<LayersIcon size={14} />} label="active lots" value={String(inProgressLots.length)} />

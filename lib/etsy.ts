@@ -1,3 +1,4 @@
+import { dateKey, isRush, type Queue, type Catalog } from './operations';
 /**
  * Etsy shop connection and listing.
  *
@@ -682,7 +683,7 @@ async function fetchReceipts(creds: EtsyCreds, accessToken: string, shopId: stri
   return receipts;
 }
 
-function dailyRevenue(from: Date, to: Date, receipts: EtsyReceipt[]): number[] {
+function dailyRevenue(from: Date, to: Date, receipts: EtsyReceipt[], kind:'sales'|'gross'|'orders'|'units'='sales'): number[] {
   const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
   const days: string[] = [];
   for (let time = from.getTime(); time <= to.getTime(); time += 24 * 60 * 60 * 1000) {
@@ -696,7 +697,9 @@ function dailyRevenue(from: Date, to: Date, receipts: EtsyReceipt[]): number[] {
     if (!receipt.created_timestamp) continue;
     const key = format.format(new Date(receipt.created_timestamp * 1000));
     if (!totals.has(key)) continue;
-    totals.set(key, (totals.get(key) ?? 0) + receiptParts(receipt).merchandise);
+    const parts=receiptParts(receipt);
+    const value=kind==='orders'?1:kind==='units'?receiptUnits(receipt):parts.merchandise+(kind==='gross'?parts.shipping:0);
+    totals.set(key, (totals.get(key) ?? 0) + value);
   }
   return days.map((day) => Math.round((totals.get(day) ?? 0) * 100) / 100);
 }
@@ -821,7 +824,14 @@ export async function getEtsyDashboard(
         units: totals.units,
         unshipped: open.results?.length ?? open.count ?? 0,
         daily: dailyRevenue(window.from, window.to, current),
+        dailyWithShipping: dailyRevenue(window.from,window.to,current,'gross'),
+        dailyUnits: dailyRevenue(window.from,window.to,current,'units'),
+        dailyOrders: dailyRevenue(window.from,window.to,current,'orders'),
         prior: {
+          daily: dailyRevenue(prevFrom,prevTo,prior,'gross'),
+          dailyOrders: dailyRevenue(prevFrom,prevTo,prior,'orders'),
+          dailyUnits: dailyRevenue(prevFrom,prevTo,prior,'units'),
+          shipping:previous.shipping,
           revenue: Math.round(previous.revenue * 100) / 100,
           profit: priorProfit.profit,
           orders: previous.orders,
@@ -839,4 +849,125 @@ export async function getEtsyDashboard(
   } catch (error) {
     return { status: 'error', message: error instanceof Error ? error.message : 'Could not load Etsy sales' };
   }
+}
+type OpenReceipt = {
+  receipt_id: number;
+  created_timestamp: number;
+  was_paid?: boolean;
+  was_shipped?: boolean;
+  is_paid?: boolean;
+  is_shipped?: boolean;
+  status?: string;
+  refunds?: unknown[];
+  transactions?: Array<{
+    transaction_id: number;
+    quantity: number;
+    title: string;
+    sku?: string;
+    shipped_timestamp?: number;
+    expected_ship_date?: number;
+    variations?: { formatted_value: string }[];
+  }>;
+};
+export async function etsyQueue(userEmail: string): Promise<Queue> {
+  const { creds, accessToken, shopId } = await getValidEtsyAccessToken(userEmail);
+  const result: Queue = { orders: [], warnings: [] };
+  for (let page = 0; page < 15; page++) {
+    const path =
+      '/application/shops/' +
+      shopId +
+      '/receipts?was_shipped=false&was_paid=true&was_canceled=false&limit=100&offset=' +
+      page * 100;
+    const body = await readJson<{ results: OpenReceipt[] }>(await etsyFetch(creds, accessToken, path));
+    for (const o of body.results) {
+      if (
+        (o.is_paid ?? o.was_paid) === false ||
+        o.is_shipped ||
+        o.was_shipped ||
+        /cancel|fully refunded/i.test(o.status || '')
+      )
+        continue;
+      if (!o.transactions?.length)
+        result.warnings.push('Check Etsy receipt ' + o.receipt_id + ' for missing line details.');
+      const lines = (o.transactions || [])
+        .filter((l) => !l.shipped_timestamp && l.quantity > 0)
+        .map((l) => ({
+          id: String(l.transaction_id),
+          qty: l.quantity,
+          title: l.title,
+          sku: l.sku,
+          variant: l.variations?.map((v) => v.formatted_value).join(' / ') || '',
+          due: dateKey((l.expected_ship_date || 0) * 1000),
+          review: o.refunds?.length ? 'Confirm refunded items in Etsy' : undefined,
+        }));
+      if (lines.length)
+        result.orders.push({
+          id: 'etsy:' + o.receipt_id,
+          name: '#' + o.receipt_id,
+          channel: 'etsy',
+          placed: dateKey(o.created_timestamp * 1000),
+          href: 'https://www.etsy.com/your/orders/sold?order_id=' + o.receipt_id,
+          rush: lines.some((l) => isRush(l.title)),
+          lines,
+        });
+    }
+    if (body.results.length < 100) return result;
+  }
+  result.warnings.push('Receipt limit reached. Check Etsy for additional orders.');
+  return result;
+}
+
+type EtsyOffer = {
+  product_id: number;
+  sku?: string;
+  is_deleted?: boolean;
+  property_values?: { values: string[] }[];
+  offerings?: {
+    is_enabled: boolean;
+    is_deleted?: boolean;
+    price?: { amount: number; divisor: number; currency_code: string };
+  }[];
+};
+export async function etsyCatalog(userEmail: string): Promise<Catalog> {
+  const { creds, accessToken, shopId } = await getValidEtsyAccessToken(userEmail);
+  const result: Catalog = { items: [], warnings: [] };
+  for (let page = 0; page < 10; page++) {
+    const path = '/application/shops/' + shopId + '/listings/active?limit=100&offset=' + page * 100;
+    const body = await readJson<{ results: { listing_id: number; title: string }[] }>(
+      await etsyFetch(creds, accessToken, path),
+    );
+    let missed = 0;
+    for (const listing of body.results) {
+      const id = String(listing.listing_id);
+      const href = 'https://www.etsy.com/listing/' + id;
+      try {
+        const data = await readJson<{ products: EtsyOffer[] }>(
+          await etsyFetch(creds, accessToken, '/application/listings/' + id + '/inventory'),
+        );
+        for (const p of data.products) {
+          const offer = p.offerings?.find((x) => x.is_enabled && !x.is_deleted);
+          if (p.is_deleted || !offer) continue;
+          const price = offer.price;
+          const variant = p.property_values?.flatMap((v) => v.values).join(' / ');
+          result.items.push({
+            channel: 'etsy',
+            id: id + '-' + p.product_id,
+            href,
+            title: listing.title,
+            variant,
+            sku: p.sku || null,
+            price: price?.currency_code === 'USD' && price.divisor ? price.amount / price.divisor : null,
+          });
+        }
+      } catch {
+        missed++;
+        result.items.push({ channel: 'etsy', id, href, title: listing.title, sku: null, price: null });
+      }
+      await sleep(140);
+    }
+    if (missed) result.warnings.push('Etsy variant prices unavailable for ' + missed + ' listings.');
+    if (body.results.length < 100) return result;
+  }
+  result.warnings.push('Etsy listing limit reached.');
+  return result;
 }

@@ -3,9 +3,8 @@
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { useUser } from '../../components/UserProvider';
-import { AppHeader } from '../../components/ui/AppHeader';
 import { Avatar } from '../../components/ui/AccountMenu';
-import { AlertIcon, CheckCircleIcon, ChevronDownIcon, ChevronLeftIcon, CopyIcon, LogOutIcon } from '../../components/ui/icons';
+import { AlertIcon, CheckCircleIcon, ChevronDownIcon, CopyIcon, LogOutIcon } from '../../components/ui/icons';
 import { ShopifySettings } from '../../components/settings/ShopifySettings';
 import { EtsySettings } from '../../components/settings/EtsySettings';
 import { YoutubeSettings } from '../../components/settings/YoutubeSettings';
@@ -41,14 +40,13 @@ export default function SettingsPage() {
 
   return (
     <div className="min-h-screen">
-      <AppHeader />
 
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-10 space-y-6">
         <div>
-          <Link href="/lots" className="inline-flex items-center gap-1 text-sm text-surface-400 hover:text-surface-200">
-            <ChevronLeftIcon size={14} /> Dashboard
-          </Link>
-          <h1 className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-white">Account</h1>
+          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-white">Settings</h1>
+          <nav aria-label="Settings sections" className="mt-4 flex gap-2 flex-wrap">
+            {['Shopify','Etsy','eBay','YouTube','TikTok'].map(name=><a className="btn btn-secondary btn-sm" key={name} href={'#'+name}>{name}</a>)}
+          </nav>
         </div>
 
         {error && (
@@ -68,7 +66,9 @@ export default function SettingsPage() {
           </button>
         </section>
 
-        <section className="panel p-5 sm:p-6">
+        <div id="Shopify" className="space-y-6"><ShopifySettings /></div>
+        <div id="Etsy"><EtsySettings /></div>
+        <section id="eBay" className="panel p-5 sm:p-6">
           <h2 className="font-semibold text-white">eBay listing</h2>
           {loading ? (
             <div className="mt-4 space-y-2">
@@ -91,13 +91,9 @@ export default function SettingsPage() {
           <EbayListingDefaults />
         </section>
 
-        <ShopifySettings />
+        <div id="YouTube"><YoutubeSettings /></div>
 
-        <EtsySettings />
-
-        <YoutubeSettings />
-
-        <section className="panel p-5 sm:p-6">
+        <section id="TikTok" className="panel p-5 sm:p-6">
           <h2 className="font-semibold text-white">TikTok ads</h2>
           <p className="mt-1 text-sm text-surface-400">Connect the advertiser account, choose which account Box Buddy tests may use, and set the daily budget.</p>
           <Link href="/tiktok" className="btn btn-secondary mt-4">Open TikTok settings</Link>

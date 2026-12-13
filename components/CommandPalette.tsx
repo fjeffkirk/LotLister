@@ -87,12 +87,31 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
       .catch(() => undefined);
   }, [isOpen, username]);
 
+  const [hits,setHits] = useState<Command[]>([]);
+  useEffect(()=>{
+    setHits([]);
+    if (!isOpen || !username || query.trim().length<2) return;
+    const controller=new AbortController();
+    const timer=setTimeout(()=>{
+      fetch('/api/search?q='+encodeURIComponent(query.trim()),{signal:controller.signal})
+        .then(r=>r.json()).then(data=>{
+          if(controller.signal.aborted)return;
+          setHits((data.hits||[]).map((hit:{id:string;kind:string;title:string;subtitle:string;href:string})=>({
+            id:hit.kind+hit.id,label:hit.title,hint:hit.subtitle,group:'Shopify',icon:<ChevronRightIcon/>,keywords:query,
+            run:()=>hit.href.startsWith('https://admin.shopify.com/')?window.open(hit.href,'_blank','noopener'):router.push(hit.kind==='order'?'/ops/orders':'/ops/products')
+          })));
+        }).catch(()=>undefined);
+    },220);
+    return ()=>{clearTimeout(timer);controller.abort()};
+  },[isOpen,username,query,router]);
+
   const commands = useMemo<Command[]>(() => {
     const pageCommands = Object.values(sources).flat();
     const navigation: Command[] = [
+      ...[['/','Store overview','home dashboard'],['/ops/production','Production','print sheet fulfillment'],['/ops/products','Products','price comparison'],['/reports','Sales reports','metrics'],['/ads','Ad spend','budget']].map(([href,label,keywords])=>({id:'go'+href,label,keywords,group:'General',icon:<LayersIcon/>,run:()=>router.push(href)})),
       { id: 'nav-new-lot', label: 'Create a new lot', group: 'General', icon: <PlusIcon />, keywords: 'add', run: () => router.push('/lots?new=1') },
-      { id: 'nav-lots', label: 'Go to dashboard', group: 'General', icon: <LayersIcon />, keywords: 'home lots sales ebay shopify', run: () => router.push('/lots') },
-      { id: 'nav-orders', label: 'Shopify orders to ship', group: 'General', icon: <LayersIcon />, keywords: 'fulfillment packing', run: () => router.push('/ops/orders') },
+      { id: 'nav-lots', label: 'Card lots', group: 'General', icon: <LayersIcon />, keywords: 'listing cards ebay', run: () => router.push('/lots') },
+      { id: 'nav-orders', label: 'Orders to ship', group: 'General', icon: <LayersIcon />, keywords: 'fulfillment packing', run: () => router.push('/ops/orders') },
       { id: 'nav-inventory', label: 'Shopify low stock', group: 'General', icon: <LayersIcon />, keywords: 'inventory reorder', run: () => router.push('/ops/inventory') },
       { id: 'nav-youtube', label: 'YouTube analytics', group: 'General', icon: <LayersIcon />, keywords: 'channel views watch time subscribers', run: () => router.push('/youtube') },
       { id: 'nav-tiktok', label: 'TikTok ads', group: 'General', icon: <LayersIcon />, keywords: 'box buddy advertiser budget spark', run: () => router.push('/tiktok') },
@@ -108,8 +127,8 @@ export function CommandPaletteProvider({ children }: { children: ReactNode }) {
       keywords: 'open lot',
       run: () => router.push(`/lots/${lot.id}`),
     }));
-    return [...pageCommands, ...navigation, ...lotCommands];
-  }, [sources, lots, router, signOut]);
+    return [...hits, ...pageCommands, ...navigation, ...lotCommands];
+  }, [hits, sources, lots, router, signOut]);
 
   const results = useMemo(() => {
     const terms = query.toLowerCase().split(/\s+/).filter(Boolean);

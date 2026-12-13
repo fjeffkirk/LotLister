@@ -1,3 +1,5 @@
+import { dateKey, isRush, onDemand, type Queue } from './operations';
+import { readOrderOptions } from './ebay-variants';
 /**
  * Live seller numbers for the dashboard. Nothing here is cached except the player name
  * of a sold listing (item specifics never change), so every page load reflects eBay.
@@ -52,6 +54,10 @@ interface Amount {
 }
 
 interface OrderLineItem {
+  lineItemId?: string;
+  legacyTransactionId?: string;
+  sku?: string;
+  variationAspects?: {name:string;value:string}[];
   legacyItemId?: string;
   title?: string;
   quantity?: number;
@@ -486,7 +492,8 @@ function buildWindowStats(
   const toMs = to.getTime();
   const start = nyDay(fromMs);
   const days = Math.max(1, nyDay(toMs) - start + 1);
-  const daily = new Array<number>(Math.min(days, 120)).fill(0);
+  const daily = new Array<number>(days).fill(0);
+  const dailyOrders = daily.slice(), dailyUnits = daily.slice();
   let gross = 0;
   let fees = 0;
   let refunds = 0;
@@ -507,7 +514,11 @@ function buildWindowStats(
     orderCount += 1;
 
     const bucket = Math.min(nyDay(created) - start, daily.length - 1);
-    if (bucket >= 0) daily[bucket] += orderGrossValue;
+    if (bucket >= 0) {
+      daily[bucket] += orderGrossValue;
+      dailyOrders[bucket]++;
+      dailyUnits[bucket] += (order.lineItems||[]).reduce((sum,line)=>sum+(line.quantity??1),0);
+    }
 
     for (const line of order.lineItems ?? []) {
       const quantity = line.quantity ?? 1;
@@ -542,7 +553,7 @@ function buildWindowStats(
       orders: orderCount,
       units,
       avgItemPrice: units > 0 ? round2(itemRevenue / units) : 0,
-      daily: daily.map(round2),
+      daily: daily.map(round2), dailyOrders, dailyUnits,
     },
     players: topPlayers,
     unidentifiedUnits,
@@ -613,6 +624,7 @@ async function fetchSales(
   }
   const prior = priorStats
     ? {
+        daily: priorStats.summary.daily, dailyOrders: priorStats.summary.dailyOrders, dailyUnits: priorStats.summary.dailyUnits,
         gross: priorStats.summary.gross,
         net: priorStats.summary.net,
         orders: priorStats.summary.orders,
@@ -705,4 +717,80 @@ export async function getDashboardData(
     shipping: section(shipping, 'Could not load orders from eBay'),
     listings: section(listings, 'Could not load listings from eBay'),
   };
+}
+export async function ebayQueue(userEmail: string): Promise<Queue> {
+  const token = await getValidEbayAccessToken(userEmail);
+  const raw = await fetchOrders(token, 'orderfulfillmentstatus:%7BNOT_STARTED%7CIN_PROGRESS%7D');
+  const warnings =
+    raw.length >= ORDER_PAGE_SIZE * MAX_ORDER_PAGES
+      ? ['Order limit reached. Check Seller Hub for more orders.']
+      : [];
+  const orders: Queue['orders'] = [];
+  const candidates = raw
+    .filter(isCountableSale)
+    .filter(
+      (o) =>
+        /^[0-9-]+$/.test(o.orderId) &&
+        o.lineItems?.some((l) => onDemand(l.title || '') && !l.variationAspects?.length),
+    );
+  const extra = new Map<string, string>();
+  if (candidates.length) {
+    try {
+      const credentials = await getEbayCredentials();
+      if (credentials)
+        for (let i = 0; i < candidates.length; i += 20) {
+          const ids = candidates
+            .slice(i, i + 20)
+            .map((o) => '<OrderID>' + o.orderId + '</OrderID>')
+            .join('');
+          const xml =
+            '<GetOrdersRequest xmlns="urn:ebay:apis:eBLBaseComponents"><OrderIDArray>' +
+            ids +
+            '</OrderIDArray><DetailLevel>ReturnAll</DetailLevel></GetOrdersRequest>';
+          const { text } = await tradingCall(credentials, token, 'GetOrders', xml);
+          for (const [key, value] of readOrderOptions(text)) extra.set(key, value);
+        }
+    } catch {
+      warnings.push('Some eBay variations could not be fetched. Check items flagged for review.');
+    }
+  }
+  for (const o of raw.filter(isCountableSale)) {
+    const lines = (o.lineItems || []).flatMap((l, i) => {
+      if (l.lineItemFulfillmentStatus === 'FULFILLED' || !l.quantity) return [];
+      const uncertain =
+        l.lineItemFulfillmentStatus === 'IN_PROGRESS' ||
+        (!l.lineItemFulfillmentStatus && o.orderFulfillmentStatus === 'IN_PROGRESS');
+      const prefix = o.orderId + ':' + l.legacyItemId;
+      const variant =
+        l.variationAspects?.map((v) => v.value).join(' / ') ||
+        extra.get(prefix + ':' + l.legacyTransactionId) ||
+        extra.get(prefix) ||
+        '';
+      return [
+        {
+          id: l.lineItemId || String(i),
+          qty: l.quantity,
+          title: l.title || 'eBay item',
+          variant,
+          sku: l.sku,
+          due: dateKey(l.lineItemFulfillmentInstructions?.shipByDate),
+          review:
+            uncertain || o.orderPaymentStatus === 'PARTIALLY_REFUNDED'
+              ? 'Confirm remaining quantity in eBay'
+              : undefined,
+        },
+      ];
+    });
+    if (lines.length)
+      orders.push({
+        id: 'ebay:' + o.orderId,
+        name: o.orderId,
+        channel: 'ebay',
+        placed: dateKey(o.creationDate),
+        href: 'https://www.ebay.com/mesh/ord/details?orderid=' + encodeURIComponent(o.orderId),
+        rush: lines.some((l) => isRush(l.title)),
+        lines,
+      });
+  }
+  return { orders, warnings };
 }

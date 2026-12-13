@@ -710,7 +710,7 @@ export default function LotPage() {
       <header className="glass sticky top-0 z-30 border-b border-white/[0.06]">
         <div className="px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
-            <Link href="/lots" className="btn btn-ghost btn-icon flex-shrink-0" aria-label="Back to dashboard" title="Dashboard">
+            <Link href="/lots" className="btn btn-ghost btn-icon flex-shrink-0" aria-label="Back to card lots" title="Card lots">
               <ChevronLeftIcon size={18} />
             </Link>
             <ReadinessRing done={readiness.done} total={readiness.total} />

@@ -1,3 +1,4 @@
+import { queueQuery, shopifyQueue, type PendingOrder, type PendingPage } from './production';
 import { log } from "@/lib/logger";
 import { resolveShopifyConfig } from "./config";
 import {
@@ -175,57 +176,18 @@ export class ShopifyClient {
     rows: Record<string, string | number | null>[];
   } | null> {
     try {
-      const GQL = /* GraphQL */ `
-        query ShopifyQL($query: String!) {
-          shopifyqlQuery(query: $query) {
-            __typename
-            ... on TableResponse {
-              tableData {
-                columns { name dataType }
-                rowData
-              }
-            }
-            ... on PolarisVizResponse {
-              tableData {
-                columns { name dataType }
-                rowData
-              }
-            }
-          }
-        }
-      `;
+      type Table = {
+        columns: { name: string; dataType: string }[];
+        rows: Record<string, string | number | null>[];
+      };
       const data = await this.request<{
-        shopifyqlQuery: {
-          __typename: string;
-          tableData?: {
-            columns: { name: string; dataType: string }[];
-            rowData: string[][];
-          };
-          parseErrors?: { code: string; message: string }[];
-        };
-      }>(GQL, { query });
-      const result = data.shopifyqlQuery;
-      if (!result) return null;
-      if (result.__typename === "ParseError" || result.parseErrors?.length) {
-        const errs = result.parseErrors?.map((e) => `${e.code}: ${e.message}`).join("; ");
-        log.warn("ShopifyQL ParseError", { query, errs });
-        return null;
-      }
-      const td = result.tableData;
-      if (!td) {
-        log.warn("ShopifyQL: no tableData", { typename: result.__typename });
-        return null;
-      }
-      const cols = td.columns;
-      const rows = td.rowData.map((row) => {
-        const obj: Record<string, string | number | null> = {};
-        cols.forEach((c, i) => {
-          const v = row[i];
-          obj[c.name] = v == null ? null : isNaN(Number(v)) ? v : Number(v);
-        });
-        return obj;
-      });
-      return { columns: cols, rows };
+        shopifyqlQuery?: { tableData?: Table; parseErrors?: string[] }
+      }>(`query Spend($query:String!){
+        shopifyqlQuery(query:$query){tableData{columns{name dataType} rows} parseErrors}
+      }`,{query});
+      const result=data.shopifyqlQuery;
+      if (!result?.tableData || result.parseErrors?.length) return null;
+      return result.tableData;
     } catch (e) {
       log.warn("ShopifyQL query failed", { e: e instanceof Error ? e.message : String(e) });
       return null;
@@ -252,6 +214,29 @@ export class ShopifyClient {
       locations: { nodes: { id: string; name: string; isActive: boolean }[] };
     }>(LOCATIONS, { first: 50 });
     return data.locations.nodes;
+  }
+
+  async pendingProduction() {
+    const cfg = await resolveShopifyConfig();
+    if (!cfg) throw new Error('Shopify unavailable');
+    let cursor: string | null = null;
+    const rows: PendingOrder[] = [];
+    for (let page=0; page<60; page++) {
+      let data: PendingPage;
+      try {
+        data = await this.request<PendingPage>(queueQuery(this.fulfillmentOrdersOk !== false), {cursor});
+      } catch (error) {
+        if (this.fulfillmentOrdersOk !== false) throw error;
+        data = await this.request<PendingPage>(queueQuery(false), {cursor});
+      }
+      rows.push(...data.orders.nodes);
+      if (!data.orders.pageInfo.hasNextPage) return shopifyQueue(rows, cfg.shop);
+      cursor = data.orders.pageInfo.endCursor || null;
+      if (!cursor) break;
+    }
+    const result = shopifyQueue(rows,cfg.shop);
+    result.warnings.push("Shopify results incomplete. Showing the oldest open orders first.");
+    return result;
   }
 
   async *paginateOrders(queryFilter: string | undefined) {

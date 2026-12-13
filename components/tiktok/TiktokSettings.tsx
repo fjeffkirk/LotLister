@@ -164,7 +164,7 @@ export function TiktokSettings() {
   return (
     <div className="space-y-6">
       <div>
-        <Link href="/lots" className="text-sm text-surface-400 hover:text-surface-200">Dashboard</Link>
+        <Link href="/" className="text-sm text-surface-400 hover:text-surface-200">Dashboard</Link>
         <h1 className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-white">TikTok ads</h1>
         <p className="mt-1 text-sm text-surface-400">Box Buddy tests for the advertiser account you select. @obdcollect is a profile, not the ad account id.</p>
       </div>

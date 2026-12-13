@@ -1,6 +1,6 @@
 import { DashboardSection, ShopifyData, ShopifyRangeStats } from './dashboard-types';
-import { DateRangeKey, getComparisonDates, rangeToDates } from './dates';
-import { tryPrisma } from './db';
+import { DateRangeKey, getComparisonDates, rangeToDates, fillDaySeries } from './dates';
+import { tryPrisma, safeQuery } from './db';
 import { toNumber } from './money';
 import { getAdSpendForRange, getEffectiveDailyBudget, getRecentAdBudgets } from './queries/ad-budget';
 import {
@@ -9,7 +9,6 @@ import {
   getDashboardKpis,
   getOverdueFulfillmentAlert,
   getRecentOrders,
-  getRevenueByDay,
 } from './queries/dashboard';
 import { getAppSettings } from './queries/app-settings';
 import { shopifyAdminUrl } from './shopify/admin-url';
@@ -51,6 +50,20 @@ function emptyShopify(shop: string | null = null): ShopifyData {
   };
 }
 
+// Align all stores to Eastern calendar dates, including days with no orders.
+async function dailyMetrics(from:Date,to:Date) {
+  const rows=await safeQuery([],db=>db.$queryRaw<{d:string;gross:string;orders:number;units:number}[]>`
+    SELECT to_char(o."orderDate" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York', 'YYYY-MM-DD') AS d,
+      SUM(o.total-COALESCE(o.tax,0))::text AS gross, COUNT(*)::int AS orders,
+      SUM(COALESCE((SELECT SUM(l.quantity) FROM "OrderLineItem" l WHERE l."orderId"=o.id),0))::int AS units
+    FROM "Order" o
+    WHERE o."orderDate" >= ${from} AND o."orderDate" <= ${to}
+      AND o."sourceChannel" IS DISTINCT FROM 'draft_orders'
+    GROUP BY 1 ORDER BY 1`);
+  const series=(field:'gross'|'orders'|'units')=>fillDaySeries(from,to,rows.map(r=>({name:r.d,value:Number(r[field])}))).map(p=>p.value);
+  return {daily:series('gross'),dailyOrders:series('orders'),dailyUnits:series('units')};
+}
+
 async function statsFor(
   from: Date,
   to: Date,
@@ -59,10 +72,10 @@ async function statsFor(
   freeShip: number
 ): Promise<ShopifyRangeStats> {
   const comparison = getComparisonDates(key, from, to);
-  const [currentAds, prevAds, daily] = await Promise.all([
+  const [currentAds, prevAds, daily, previous] = await Promise.all([
     getAdSpendForRange(from, to),
     getAdSpendForRange(comparison.prevFrom, comparison.prevTo),
-    getRevenueByDay(from, to),
+    dailyMetrics(from,to), dailyMetrics(comparison.prevFrom,comparison.prevTo),
   ]);
   const kpis = await getDashboardKpis(
     from,
@@ -82,8 +95,9 @@ async function statsFor(
     shipping: kpis.shipping,
     itemCost: kpis.itemCost,
     postage: kpis.postage,
-    daily: daily.map((point) => point.value),
+    ...daily,
     prior: {
+      ...previous,
       revenue: kpis.prior.revenue,
       net: kpis.prior.estProfit,
       orders: kpis.prior.orderCount,

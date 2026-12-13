@@ -71,7 +71,7 @@ export async function GET(request: NextRequest) {
 
     const returnTo = request.cookies.get('lotlister_oauth_return')?.value ?? '';
     const safeReturn = /^\/oauth\/authorize\?[A-Za-z0-9_&=%+.\-~]{1,800}$/.test(returnTo) ? returnTo : '';
-    const response = redirectTo(base, safeReturn || '/lots');
+    const response = redirectTo(base, safeReturn || '/');
     response.cookies.set(SESSION_COOKIE, createSessionToken(identity.userId, identity.username, secret), {
       httpOnly: true,
       sameSite: 'lax',

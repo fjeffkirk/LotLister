@@ -28,7 +28,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);
     setUsername(null);
-    window.location.href = '/lots';
+    window.location.href = '/';
   }, []);
 
   return (

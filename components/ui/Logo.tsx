@@ -15,7 +15,7 @@ export function LogoMark({ size = 32 }: { size?: number }) {
   );
 }
 
-export function Logo({ href = '/lots', size = 32 }: { href?: string; size?: number }) {
+export function Logo({ href = '/', size = 32 }: { href?: string; size?: number }) {
   return (
     <Link href={href} className="flex items-center gap-2.5 group" aria-label="LotLister home">
       <LogoMark size={size} />

@@ -137,7 +137,7 @@ function sectionData<T>(section: DashboardSection<T> | undefined): T | null {
   return section?.status === 'ok' ? section.data : null;
 }
 
-export function EbayOverview() {
+export function EbayOverview({adsOnly=false}:{adsOnly?:boolean}) {
   const [data, setData] = useState<DashboardData | null>(null);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState<string | null>(null);
@@ -145,6 +145,8 @@ export function EbayOverview() {
   const [customFrom, setCustomFrom] = useState('');
   const [customTo, setCustomTo] = useState('');
   const [channel, setChannel] = useState<DashboardChannel>('shopify');
+  const [dailyView,setDailyView]=useState(false);
+  const sequence=useRef(0);
   const [prefsReady, setPrefsReady] = useState(false);
 
   useEffect(() => {
@@ -159,10 +161,21 @@ export function EbayOverview() {
     }
     const savedChannel = window.localStorage.getItem(CHANNEL_STORAGE_KEY);
     if (savedChannel === 'all' || savedChannel === 'ebay' || savedChannel === 'shopify' || savedChannel === 'etsy') setChannel(savedChannel);
+    const params=new URLSearchParams(window.location.search);
+    const preset=params.get('range');
+    const requested=params.get('store');
+    if(preset&&(PRESETS as readonly string[]).includes(preset))setRange(preset as Preset);
+    if(requested==='all'||requested==='ebay'||requested==='shopify'||requested==='etsy')setChannel(requested);
+    const from=params.get('from'),to=params.get('to');
+    if(from&&to&&/^\d{4}-\d{2}-\d{2}$/.test(from)&&/^\d{4}-\d{2}-\d{2}$/.test(to)){
+      setCustomFrom(from);setCustomTo(to);setRange('custom');
+    }
+    if(adsOnly)setChannel('all');
     setPrefsReady(true);
-  }, []);
+  }, [adsOnly]);
 
   const load = useCallback(async () => {
+    const id=++sequence.current;
     setLoading(true);
     setFailed(null);
     const query =
@@ -170,16 +183,16 @@ export function EbayOverview() {
         ? `from=${customFrom}&to=${customTo}`
         : `range=${range === 'custom' ? '1d' : range}`;
     try {
-      const res = await fetch(`/api/dashboard?tz=${new Date().getTimezoneOffset()}&${query}`, { cache: 'no-store' });
+      const res = await fetch(`/api/dashboard?tz=${new Date().getTimezoneOffset()}&${query}${adsOnly?'&ads=1':''}`, { cache: 'no-store' });
       const body = await res.json();
       if (!body.success) throw new Error(body.error || 'Could not load dashboard data');
-      setData(body.data as DashboardData);
+      if(id===sequence.current)setData(body.data as DashboardData);
     } catch (error) {
-      setFailed(error instanceof Error ? error.message : 'Could not load dashboard data');
+      if(id===sequence.current){setData(null);setFailed(error instanceof Error ? error.message : 'Could not load dashboard data');}
     } finally {
-      setLoading(false);
+      if(id===sequence.current)setLoading(false);
     }
-  }, [range, customFrom, customTo]);
+  }, [range, customFrom, customTo,adsOnly]);
 
   useEffect(() => {
     if (prefsReady) load();
@@ -225,13 +238,15 @@ export function EbayOverview() {
   const ebayNetChange = stats && ebayPrior ? periodChange(stats.summary.net, ebayPrior.net) : undefined;
   const needsReconnect = [data?.sales, data?.shipping, data?.listings].some((s) => s?.status === 'reconnect');
   const busy = loading;
+  const reported=data?.spend?.shop;
+  const spendDays=[...new Set([...Object.keys(reported||{}),...(data?.spend?.estimate||[]).map(r=>r.name)])].sort().reverse();
   const showEbayConnect = Boolean(data && data.state !== 'ok' && !shopifyReady && (channel === 'ebay' || channel === 'all'));
 
-  const combinedSales = (stats?.summary.gross ?? 0) + (shopRange?.revenue ?? 0) + (etsyReady ? etsy?.revenue ?? 0 : 0);
+  const combinedSales = (stats?.summary.gross ?? 0) + (shopRange?.revenue ?? 0) + (etsyReady&&etsy ? etsy.revenue + etsy.shipping : 0);
   const combinedNet = (stats?.summary.net ?? 0) + (shopRange?.net ?? 0) + (etsyReady && etsy?.profit != null ? etsy.profit : 0);
   const allSalesChange = periodChange(
     combinedSales,
-    (ebayPrior?.gross ?? 0) + (shopRange?.prior?.revenue ?? 0) + (etsy?.prior?.revenue ?? 0)
+    (ebayPrior?.gross ?? 0) + (shopRange?.prior?.revenue ?? 0) + (etsy?.prior?.revenue ?? 0)+(etsy?.prior?.shipping??0)
   );
   const allNetChange = periodChange(
     combinedNet,
@@ -239,7 +254,7 @@ export function EbayOverview() {
   );
   const combinedOrders = (stats?.summary.orders ?? 0) + (shopRange?.orders ?? 0) + (etsyReady ? etsy?.orders ?? 0 : 0);
   const combinedUnits = (stats?.summary.units ?? 0) + (shopRange?.units ?? 0) + (etsyReady ? etsy?.units ?? 0 : 0);
-  const combinedDaily = mergeDaily(mergeDaily(stats?.summary.daily, shopRange?.daily), etsyReady ? etsy?.daily : undefined);
+  const combinedDaily = mergeDaily(mergeDaily(stats?.summary.daily, shopRange?.daily), etsyReady ? etsy?.dailyWithShipping : undefined);
   const toShip = (shipping?.orders ?? 0) + (shopify?.unfulfilled ?? 0) + (etsyReady ? etsy?.unshipped ?? 0 : 0);
   const overdue = (shipping?.overdue ?? 0) + (shopify?.overdue ?? 0);
   const etsySalesChange = etsy?.prior ? periodChange(etsy.revenue, etsy.prior.revenue) : undefined;
@@ -281,12 +296,37 @@ export function EbayOverview() {
           </button>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ChannelToggle value={channel} onChange={chooseChannel} />
+          {!adsOnly&&<ChannelToggle value={channel} onChange={chooseChannel} />}
           <RangeToggle value={range} customFrom={customFrom} customTo={customTo} onChange={chooseRange} onCustom={applyCustom} />
         </div>
       </div>
 
-      {channel === 'shopify' && (
+      {adsOnly&&<section className="panel p-5">
+        <div className="flex items-center justify-between"><h2 className="text-white font-semibold">{dailyView?'Daily Shopify spend':'Spend by source'}</h2>
+        <button className="btn btn-secondary btn-sm" onClick={()=>setDailyView(v=>!v)}>{dailyView?'By source':'By day'}</button></div>
+        {dailyView?<div className="mt-4 overflow-x-auto">
+          <table className="w-full text-sm text-right"><thead><tr><th className="text-left">Date</th><th>Shop Campaigns</th><th>Manual estimate</th></tr></thead>
+          <tbody>{!busy&&spendDays.map(day=>{
+            const estimate=data?.spend?.estimate?.find(r=>r.name===day);
+            return <tr className="border-b border-white/10" key={day}><td className="text-left py-3">{day}</td><td>{reported?.[day]!=null?money(reported[day]):'—'}</td><td>{estimate?money(estimate.value):'—'}</td></tr>;
+          })}</tbody></table>{!busy&&!spendDays.length&&<p className="py-3 text-sm text-surface-400">No daily data available.</p>}
+        </div>:<>
+        {[
+          ['Shopify','Daily budget and manual overrides',data?.spend?.estimate?.reduce((s,r)=>s+r.value,0)],
+          ['Shop Campaigns','Shopify campaign report',reported?Object.values(reported).reduce((s,n)=>s+n,0):null],
+          ['eBay','Promoted listing fees',stats?.summary.adFees],
+          ['Etsy','Etsy Ads and Offsite Ads',etsyReady?etsy?.fees:null]
+        ].map(([label,detail,value])=><div key={String(label)} className="flex items-center gap-4 py-4 border-b border-white/10">
+          <div className="flex-1"><strong>{label}</strong><p className="text-sm text-surface-400">{detail}</p></div>
+          <small className="text-surface-400">{busy?'':value==null?'Unavailable':label==='Shopify'?'Estimate':'Reported'}</small>
+          <strong>{!busy&&typeof value==='number'?money(value):'—'}</strong>
+        </div>)}
+        </>}
+        <p className="text-sm text-surface-400 mt-5">Shopify profit uses the manual estimate. Shop Campaigns is shown separately to avoid counting it twice. Meta and X spend still need manual entry.</p>
+        {!busy&&!reported&&<p className="text-sm mt-2 text-amber-300">No Shop Campaigns report returned. Check reporting access and the selected dates.</p>}
+        <a className="text-sm inline-block mt-3 text-primary-300" href="/tiktok">Open TikTok ads →</a>
+      </section>}
+      {(channel==='shopify'||adsOnly)&&shopifyReady&&(
         <AdSpendBar
           dailyBudget={shopify?.dailyBudget ?? null}
           periodSpend={shopRange?.adSpend ?? 0}
@@ -316,6 +356,7 @@ export function EbayOverview() {
         <div className="panel px-4 py-3 text-sm text-surface-400">{data.etsy.message}</div>
       )}
 
+      {!adsOnly&&<>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {channel === 'ebay' ? (
           <>
@@ -514,7 +555,7 @@ export function EbayOverview() {
             <MetricTile
               icon={<LayersIcon size={16} />}
               tone="amber"
-              label="Order amount"
+              label="Orders"
               shortLabel="Orders"
               suffix={periodLabel}
               loading={busy}
@@ -576,14 +617,14 @@ export function EbayOverview() {
             <MetricTile
               icon={<WalletIcon size={16} />}
               tone="emerald"
-              label="Net earnings"
-              shortLabel="Net"
+              label="Estimated proceeds"
+              shortLabel="Proceeds"
               suffix={periodLabel}
               loading={busy}
               section={data?.sales?.status === 'ok' || shopifyReady ? { status: 'ok', data: true } : data?.sales}
               value={!busy ? money(combinedNet) : null}
-              sub="eBay after its fees, plus Shopify and Etsy after shipping, ads, and item cost"
-              title="eBay after the fees eBay charged. Shopify and Etsy use sales minus shipping, ads, and item cost."
+              sub="eBay proceeds plus Shopify and Etsy estimated profit. Excludes eBay item costs."
+              title="Estimates use each channel’s available fees and costs."
               delta={!busy ? allNetChange : undefined}
               deltaLabel={comparedWith}
               footer={
@@ -672,6 +713,7 @@ export function EbayOverview() {
           <RecentShopifyOrders className="lg:col-span-2" loading={busy} shopify={shopify} section={data?.shopify} />
         </div>
       )}
+      </>}
     </section>
   );
 }
@@ -1286,7 +1328,7 @@ function AdSpendBar({
   return (
     <div className="panel px-3 py-2">
       <div className="flex items-center gap-2 text-sm">
-        <span className="text-surface-400">Shopify ad spend</span>
+        <span className="text-surface-400">Shopify ad estimate</span>
         <span className="font-medium text-white tabular-nums">{dailyBudget != null ? `${money(dailyBudget)}/day` : 'not set'}</span>
         <span className="text-surface-500 tabular-nums">· {money(periodSpend)} {periodLabel}</span>
         <button type="button" onClick={openEditor} className="btn btn-ghost btn-icon btn-sm ml-auto" aria-label="Edit ad spend" title="Edit ad spend">

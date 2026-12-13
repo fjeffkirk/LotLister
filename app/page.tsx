@@ -1,5 +1,559 @@
-import { redirect } from 'next/navigation';
+'use client';
+import { useState, useEffect } from 'react';
+import Link from 'next/link';
+import {
+  batches,
+  channels,
+  dateLabel,
+  onDemand,
+  orderCount,
+  money,
+  sum,
+  stores,
+  type Channel,
+} from '@/lib/operations';
+import type { DashboardData } from '@/lib/dashboard-types';
+import { useStore } from '@/components/ops/Workspace';
+import { Head, Photo, Status, StoreName, Variant, tints } from '@/components/ops/Ui';
+import { Icon } from '@/components/ops/Icon';
+
+const periods = {
+  '1d': 'Today',
+  yesterday: 'Yesterday',
+  '7d': 'Last 7 days',
+  '30d': 'Last 30 days',
+  '90d': 'Last 90 days',
+  custom: 'Custom dates',
+};
+type Period = keyof typeof periods;
+const metrics = ['Sales', 'Orders', 'Items sold'];
+const metricValue = (index: number, v: number) => (index === 0 ? money(v) : v.toLocaleString());
+const offset = (day: string, n: number) =>
+  new Date(Date.parse(day + 'T00:00Z') + n * 86400000).toISOString().slice(0, 10);
+
+type Figures = {
+  daily: number[];
+  dailyOrders?: number[];
+  dailyUnits?: number[];
+  orders: number;
+  units: number;
+  revenue: number;
+};
+function chartData(data: DashboardData | null) {
+  const values: Partial<Record<Channel, { now: Figures; prior?: Figures }>> = {};
+  if (data?.shopify?.status === 'ok' && data.shopify.data.state === 'ok') {
+    const s = data.shopify.data.focus;
+    if (s) values.shopify = { now: s, prior: s.prior && { ...s.prior, daily: s.prior.daily || [] } };
+  }
+  if (data?.sales.status === 'ok') {
+    const s = data.sales.data.focus?.summary,
+      p = data.sales.data.prior;
+    if (s)
+      values.ebay = {
+        now: { ...s, revenue: s.gross },
+        prior: p && { ...p, revenue: p.gross, daily: p.daily || [] },
+      };
+  }
+  if (data?.etsy?.status === 'ok' && data.etsy.data.state === 'ok') {
+    const e = data.etsy.data,
+      p = e.prior;
+    values.etsy = {
+      now: { ...e, daily: e.dailyWithShipping || e.daily, revenue: e.revenue + e.shipping },
+      prior: p && { ...p, revenue: p.revenue + (p.shipping || 0), daily: p.daily || [] },
+    };
+  }
+  return values;
+}
+function Trend({
+  current,
+  prior,
+  start,
+  metric,
+}: {
+  current: number[];
+  prior: number[];
+  start: string;
+  metric: number;
+}) {
+  const [hover, highlight] = useState<number | null>(null);
+  const max = Math.max(...current, ...prior, 1);
+  const step = Math.pow(10, Math.floor(Math.log10(max)) - 1);
+  const top = Math.max(metric ? 4 : 1, Math.ceil(max / (step * 4)) * step * 4);
+  const x = (i: number) => (current.length === 1 ? 320 : 64 + (548 * i) / (current.length - 1));
+  const y = (v: number) => 190 - (165 * v) / top;
+  const points = (a: number[]) => a.map((n, i) => x(i) + ',' + y(n)).join(' ');
+  const index = hover != null && hover < current.length ? hover : null;
+  const ticks = Array.from({ length: Math.min(7, current.length) }, (_, i) =>
+    Math.round(((current.length - 1) * i) / Math.max(1, Math.min(6, current.length - 1))),
+  );
+  return (
+    <div className="plot">
+      <svg
+        viewBox="0 0 646 227"
+        role="img"
+        aria-label={metrics[metric] + ' by day'}
+        onMouseLeave={() => highlight(null)}
+      >
+        <defs>
+          <linearGradient id="fill" x2="0" y2="1">
+            <stop stopColor="#558bff" stopOpacity=".37" />
+            <stop offset="1" stopColor="#4875ee" stopOpacity=".02" />
+          </linearGradient>
+        </defs>
+        {[0, 1, 2, 3, 4].map((i) => (
+          <g key={i}>
+            <line x1={64} x2={612} y1={y((i * top) / 4)} y2={y((i * top) / 4)} stroke="#2c3441" />
+            <text x={54} y={y((i * top) / 4) + 4} textAnchor="end">
+              {metric ? '' : '$'}
+              {((i * top) / 4).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 })}
+            </text>
+          </g>
+        ))}
+        {ticks.map((i, k) => (
+          <text
+            key={k}
+            x={x(i)}
+            y={214}
+            textAnchor="middle"
+            className={ticks.length > 4 && k % 2 && !(k === ticks.length - 1) ? 'hideSmall' : ''}
+          >
+            {dateLabel(offset(start, i))}
+          </text>
+        ))}
+        {prior.length > 0 && (
+          <polyline points={points(prior)} fill="none" stroke="#8491a6" strokeDasharray="6 6" strokeWidth="2" />
+        )}
+        <polygon
+          points={'64,190 ' + points(current) + ' 612,190'}
+          fill={current.length > 1 ? 'url(#fill)' : 'none'}
+        />
+        <polyline points={points(current)} fill="none" stroke="#74a3ff" strokeWidth="3" strokeLinejoin="round" />
+        {current.map((v, i) => (
+          <g
+            key={i}
+            className="point"
+            tabIndex={0}
+            role="img"
+            aria-label={dateLabel(offset(start, i)) + ' ' + metricValue(metric, v)}
+            onFocus={() => highlight(i)}
+            onBlur={() => highlight(null)}
+            onMouseEnter={() => highlight(i)}
+            onClick={() => highlight(i)}
+          >
+            {current.length === 1 && (
+              <>
+                <rect
+                  x={222}
+                  width={72}
+                  y={y(prior[0] || 0)}
+                  height={190 - y(prior[0] || 0)}
+                  fill="#6c7c9a"
+                  rx={5}
+                />
+                <rect x={338} width={72} y={y(v)} height={190 - y(v)} fill="#6797fa" rx={5} />
+              </>
+            )}
+            {current.length > 1 && (
+              <circle
+                cx={x(i)}
+                cy={y(v)}
+                r={current.length < 15 || index === i ? 4 : 0}
+                fill="#88b0ff"
+                stroke="#141820"
+                strokeWidth="2"
+              />
+            )}
+            <rect
+              x={x(i) - 274 / Math.max(1, current.length - 1)}
+              y={8}
+              width={548 / Math.max(1, current.length - 1)}
+              height={184}
+              fill="transparent"
+            />
+          </g>
+        ))}
+        {index !== null && (
+          <g pointerEvents="none" transform={'translate(' + Math.max(65, Math.min(456, x(index) - 80)) + ',14)'}>
+            <rect width="160" height="69" rx="8" fill="#242e41" stroke="#44516b" />
+            <text x="12" y="18">
+              {dateLabel(offset(start, index))}
+            </text>
+            <text x="12" y="38" style={{ fill: 'white', fontWeight: 600 }}>
+              {metricValue(metric, current[index])}
+            </text>
+            <text x="12" y="56">
+              Prior {metricValue(metric, prior[index] || 0)}
+            </text>
+          </g>
+        )}
+      </svg>
+    </div>
+  );
+}
 
 export default function Home() {
-  redirect('/lots');
+  const {
+    today,
+    scope,
+    cycle,
+    orders,
+    rows,
+    stock,
+    available,
+    setScope,
+    compare,
+    requestComparison,
+    listings,
+    c,
+    loading,
+  } = useStore();
+  const [range, setRange] = useState<Period>('7d');
+  const [from, changeFrom] = useState(offset(today, -6)),
+    [to, changeTo] = useState(today);
+  const [data, setData] = useState<DashboardData | null>(null);
+  const [error, fail] = useState(false),
+    [metric, setMetric] = useState(0);
+  const custom = range === 'custom';
+  const end = custom ? to : range === 'yesterday' ? offset(today, -1) : today;
+  const start = custom ? from : offset(end, 1 - (parseInt(range) || 1));
+  const days = Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1;
+  const valid = days >= 1 && days <= 366 && end <= today;
+  const query = custom ? 'from=' + from + '&to=' + to : 'range=' + range;
+  useEffect(() => {
+    const ctrl = new AbortController();
+    setData(null);
+    fail(false);
+    if (!valid) return;
+    const timer = setTimeout(
+      () =>
+        fetch('/api/dashboard?' + query, { signal: ctrl.signal, cache: 'no-store' })
+          .then((r) => r.json())
+          .then((b) => {
+            if (!b.success) throw new Error();
+            if (!ctrl.signal.aborted) setData(b.data);
+          })
+          .catch(() => {
+            if (!ctrl.signal.aborted) fail(true);
+          }),
+      150,
+    );
+    return () => {
+      clearTimeout(timer);
+      ctrl.abort();
+    };
+  }, [cycle, query, valid]);
+  const byStore = chartData(data);
+  const sources = scope === 'all' ? stores : [scope];
+  const included = sources.filter((s) => byStore[s]);
+  const missing = sources.filter((s) => !byStore[s]);
+  const totals = (mode: 'now' | 'prior') => {
+    const figures = included.map((s) => byStore[s]![mode]);
+    const sums = ([0, 1, 2] as const).map((i) =>
+      figures.reduce((n, x) => n + (x ? [x.revenue, x.orders, x.units][i] : 0), 0),
+    );
+    const series = Array.from({ length: valid ? days : 0 }, (_, i) =>
+      figures.reduce((n, x) => n + (x ? [x.daily, x.dailyOrders, x.dailyUnits][metric]?.[i] || 0 : 0), 0),
+    );
+    return { sums, series };
+  };
+  const now = totals('now'),
+    prior = totals('prior');
+  const canShow = !!data && !!included.length;
+  const loaded = available.length > 0;
+  const production = rows.filter((r) => !r.issue && r.family !== 'Pick & pack');
+  const top = batches(production)
+    .filter((rs) => sum(rs, 'start') > 0)
+    .slice(0, 5);
+  const attention = [
+    ['Past due', 'clock', 'red', orderCount(rows.filter((r) => r.due && r.due < today))],
+    ['Due today', 'calendar', 'amber', orderCount(rows.filter((r) => r.due === today))],
+    ['Rush', 'bolt', 'violet', orders.filter((o) => o.rush).length],
+    ['Review', 'warn', 'amber', orderCount(rows.filter((r) => r.issue))],
+    [
+      'Ready to pack',
+      'box',
+      'sky',
+      orders.filter(
+        (o) => !rows.some((r) => r.order.id === o.id && r.family !== 'Pick & pack' && r.start + r.printing > 0),
+      ).length,
+    ],
+  ] as const;
+  const compared = stores.every((s) => c[s]?.result);
+  const report = '/reports?store=' + scope + '&' + query;
+  return (
+    <div className="ll">
+      <main>
+        <Head title="Store overview" desc={dateLabel(today, true) + ' · Eastern time'}>
+          <label className="control">
+            <Icon name="calendar" />
+            <select aria-label="Report period" value={range} onChange={(e) => setRange(e.target.value as Period)}>
+              {Object.entries(periods).map(([k, title]) => (
+                <option key={k} value={k}>
+                  {title}
+                </option>
+              ))}
+            </select>
+          </label>
+          <Link className="primary" href="/ops/production">
+            <Icon name="production" />
+            Plan production
+          </Link>
+        </Head>
+        {custom && (
+          <div className="datebox">
+            <label>
+              From <input type="date" value={from} max={today} onChange={(e) => changeFrom(e.target.value)} />
+            </label>
+            <label>
+              To <input type="date" value={to} max={today} onChange={(e) => changeTo(e.target.value)} />
+            </label>
+            {!valid && 'Choose 1 to 366 days through today.'}
+          </div>
+        )}
+        <Status />
+        {data && missing.length > 0 && (
+          <div className="notice warn">
+            Sales unavailable for {missing.map((s) => channels[s]).join(', ')}. Totals include only reporting
+            stores.
+          </div>
+        )}
+        <div className="panes">
+          <section className="panel perf">
+            <div className="kpis">
+              {metrics.map((name, i) => {
+                const delta = prior.sums[i] > 0 ? (now.sums[i] / prior.sums[i] - 1) * 100 : null;
+                return (
+                  <button
+                    key={name}
+                    aria-pressed={i === metric}
+                    className={i === metric ? 'chosen' : ''}
+                    onClick={() => setMetric(i)}
+                  >
+                    <span>{name}</span>
+                    <b>{canShow ? metricValue(i, now.sums[i]) : '—'}</b>
+                    <small className={delta != null && delta < 0 ? 'negative' : ''}>
+                      {!canShow
+                        ? ''
+                        : delta == null
+                          ? 'No prior sales'
+                          : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
+                    </small>
+                  </button>
+                );
+              })}
+            </div>
+            {canShow ? (
+              <Trend metric={metric} current={now.series} prior={prior.series} start={start} />
+            ) : (
+              <div className="empty">
+                {!valid
+                  ? 'Check dates'
+                  : error || data
+                    ? 'Sales unavailable. Refresh to retry.'
+                    : 'Loading sales…'}
+              </div>
+            )}
+            <div className="plotfoot">
+              <div className="chartkey">
+                <span>{valid ? dateLabel(start) + (days > 1 ? ' to ' + dateLabel(end) : '') : ''}</span>
+                <span>Previous period</span>
+              </div>
+              <Link className="linker" href={report}>
+                Sales reports →
+              </Link>
+            </div>
+          </section>
+          <section className="panel workcard">
+            <div className="ph">
+              <h2>Needs attention</h2>
+              <Link className="linker" href="/ops/orders">
+                All orders →
+              </Link>
+            </div>
+            <div className="watch">
+              {attention.slice(0, 4).map(([label, icon, color, n]) => (
+                <Link key={label} className="watchrow" href={'/ops/orders?filter=' + encodeURIComponent(label)}>
+                  <i className={'glyph ' + color}>
+                    <Icon name={icon} />
+                  </i>
+                  <span>{label === 'Review' ? 'Orders to review' : label === 'Rush' ? 'Rush orders' : label}</span>
+                  <b>{loaded ? n : '—'}</b>
+                  <Icon name="detail" />
+                </Link>
+              ))}
+              {scope === 'all' || scope === 'shopify' ? (
+                <Link className="watchrow" href="/ops/inventory">
+                  <i className="glyph sky">
+                    <Icon name="inventory" />
+                  </i>
+                  <span>Low stock · Shopify</span>
+                  <b>{stock?.filter((r) => !onDemand(r.title)).length ?? '—'}</b>
+                  <Icon name="detail" />
+                </Link>
+              ) : (
+                <Link href="/ops/orders?filter=Ready%20to%20pack" className="watchrow">
+                  <i className="glyph sky">
+                    <Icon name="box" />
+                  </i>
+                  <span>Ready to pack</span>
+                  <b>{loaded ? attention[4][3] : '—'}</b>
+                  <Icon name="detail" />
+                </Link>
+              )}
+              {scope === 'all' &&
+                (compare ? (
+                  <Link className="watchrow" href="/ops/products?filter=Price%20differences">
+                    <i className="glyph sky">
+                      <Icon name="tag" />
+                    </i>
+                    <span>Price differences</span>
+                    <b>
+                      {compared
+                        ? listings.filter((l) => l.different).length
+                        : stores.some((s) => c[s]?.failed)
+                          ? 'Partial'
+                          : '…'}
+                    </b>
+                    <Icon name="detail" />
+                  </Link>
+                ) : (
+                  <button className="watchrow" onClick={() => requestComparison(true)}>
+                    <i className="glyph sky">
+                      <Icon name="tag" />
+                    </i>
+                    <span>Check price differences</span>
+                    <b />
+                    <Icon name="detail" />
+                  </button>
+                ))}
+            </div>
+          </section>
+          <section className="panel productpane">
+            <div className="ph">
+              <h2>Production queue</h2>
+              <Link className="linker" href="/ops/production">
+                View all →
+              </Link>
+            </div>
+            <div className="prodsummary">
+              {loaded && (
+                <>
+                  <span>
+                    <b>{orders.length}</b> open orders
+                  </span>
+                  <span>
+                    <b>
+                      {sum(
+                        production.filter((r) => r.family === 'Caddies'),
+                        'start',
+                      )}
+                    </b>{' '}
+                    caddies to start
+                  </span>
+                  <span>
+                    <b>
+                      {sum(
+                        production.filter((r) => r.family === 'Box Buddy'),
+                        'start',
+                      )}
+                    </b>{' '}
+                    clips to start
+                  </span>
+                </>
+              )}
+            </div>
+            <div className="miniheader">
+              <span>Product</span>
+              <span>Pending</span>
+              <span>To start</span>
+            </div>
+            {top.map((rs) => (
+              <Link
+                className="miniprod"
+                key={rs[0].product}
+                href={'/ops/production?q=' + encodeURIComponent(rs[0].name + ' ' + rs[0].variant)}
+              >
+                <div className="tiny">
+                  <Photo src={rs[0].line.image} />
+                  <div>
+                    <strong>{rs[0].name}</strong>
+                    <small>
+                      <Variant item={rs[0]} />
+                    </small>
+                  </div>
+                </div>
+                <span>{sum(rs)}</span>
+                <b>{sum(rs, 'start')}</b>
+              </Link>
+            ))}
+            {!top.length && (
+              <div className="empty">
+                {loading.length
+                  ? 'Checking open orders…'
+                  : loaded
+                    ? 'No additional prints to start.'
+                    : 'Orders unavailable.'}
+              </div>
+            )}
+          </section>
+          <section className="panel">
+            <div className="ph">
+              <h2>Sales by store</h2>
+              {scope !== 'all' ? (
+                <button className="linker" onClick={() => setScope('all')}>
+                  Show all
+                </button>
+              ) : (
+                <small>{periods[range]}</small>
+              )}
+            </div>
+            <div className="storebars">
+              {sources.map((id) => {
+                const s = byStore[id]?.now;
+                return (
+                  <button
+                    className="shoprow"
+                    key={id}
+                    onClick={() => setScope(id)}
+                    aria-label={'Filter to ' + channels[id]}
+                  >
+                    <div className="rline">
+                      <StoreName id={id} />
+                      <span>{s ? s.orders + ' orders' : ''}</span>
+                      <b>{s ? money(s.revenue) : '—'}</b>
+                    </div>
+                    <div className="railbar">
+                      <i
+                        style={{
+                          background: tints[id],
+                          width: (s && now.sums[0] ? (100 * s.revenue) / now.sums[0] : 0) + '%',
+                        }}
+                      />
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {byStore.shopify &&
+              (scope === 'all' || scope === 'shopify') &&
+              data?.shopify?.status === 'ok' &&
+              data.shopify.data.focus && (
+                <div className="rows">
+                  <div className="rline">
+                    Shopify est. profit <strong>{money(data.shopify.data.focus.net)}</strong>
+                  </div>
+                  <Link className="linker" href="/ads">
+                    Review ad spend →
+                  </Link>
+                </div>
+              )}
+          </section>
+        </div>
+        <p className="fine">
+          Sales include shipping before tax. Date filters apply to sales. Open orders and production always show
+          current outstanding work.
+        </p>
+      </main>
+    </div>
+  );
 }
