@@ -207,7 +207,7 @@ export default function Home() {
     c,
     loading,
   } = useStore();
-  const [range, setRange] = useState<Period>('7d');
+  const [range, setRange] = useState<Period>('1d');
   const [from, changeFrom] = useState(offset(today, -6)),
     [to, changeTo] = useState(today);
   const [data, setData] = useState<DashboardData | null>(null);
