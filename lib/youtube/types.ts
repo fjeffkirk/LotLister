@@ -24,6 +24,7 @@ export type JobStatus =
 
 export interface YoutubeVideo {
   id?: string;
+  etag?: string;
   statistics?: { viewCount?: string; likeCount?: string; commentCount?: string };
   snippet?: {
     publishedAt?: string;

@@ -52,7 +52,7 @@ export async function listMyChannel(token: string): Promise<{ channelId: string;
 
 export async function getVideo(token: string, videoId: string): Promise<YoutubeVideo> {
   const url = `${DATA_API}/videos?part=snippet,status,processingDetails,contentDetails,statistics&id=${encodeURIComponent(videoId)}`;
-  const response = await authed(url, token);
+  const response = await authed(url, token, { cache: 'no-store' });
   if (response.status === 401) throw new YoutubeUserError('reconnect_required', 'YouTube refused the access token. Reconnect the channel.');
   if (!response.ok) await readError(response);
   const body = await response.json() as { items?: YoutubeVideo[] };
@@ -116,10 +116,10 @@ export async function deleteVideo(token: string, videoId: string): Promise<void>
   if (response.status !== 204) throw new YoutubeUserError('deletion_unconfirmed', 'YouTube did not return its deletion success status.');
 }
 
-export async function updateVideo(token: string, part: string, body: Record<string, unknown>): Promise<YoutubeVideo> {
+export async function updateVideo(token: string, part: string, body: Record<string, unknown>, ifMatch?: string): Promise<YoutubeVideo> {
   const response = await authed(`${DATA_API}/videos?part=${encodeURIComponent(part)}`, token, {
     method: 'PUT',
-    headers: { 'Content-Type': 'application/json; charset=UTF-8' },
+    headers: { 'Content-Type': 'application/json; charset=UTF-8', ...(ifMatch ? { 'If-Match': ifMatch } : {}) },
     body: JSON.stringify(body),
   });
   if (!response.ok) await readError(response);

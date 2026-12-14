@@ -6,6 +6,7 @@ import { Readable } from 'stream';
 import { getPublicBaseUrl } from '../ebay';
 import prisma from '../prisma';
 import { getVideo, setThumbnail, updateVideo } from './api';
+import { approvedReplacement, cancellationSchema, clearPrivateBooking, replaceBooking } from './scheduling';
 import { MAX_THUMBNAIL_BYTES, maxUploadBytes, youtubeCallbackUrl, youtubeConfigured } from './config';
 import { connectionStatus, disconnectConnection, getValidAccessToken, listConnections, markConnectionReconnect, requireOwnedConnection, saveGoogleConnection, settingsView } from './connections';
 import { enqueueVideoUpload, scheduleYoutubeWork, storagePathFor, uploadStatus } from './jobs';
@@ -298,19 +299,37 @@ export async function publishVideo(accountId: string, connectionId: string, vide
   });
 }
 
+export async function cancelVideoSchedule(accountId: string, args: unknown) {
+  const input = cancellationSchema.parse(args);
+  return callYoutube(input.connectionId, async () => {
+    const { connection, token, video } = await ownedVideo(accountId, input.connectionId, input.videoId);
+    const cleared = await clearPrivateBooking(token, connection, video, input);
+    return {
+      connectionId: connection.id, channelId: connection.channelId, cancelled: true, changed: cleared.changed,
+      previousPublishAt: video.status?.publishAt ?? null, actualPublishAt: null,
+      video: publicVideo(connection, cleared.video),
+    };
+  });
+}
+
 export async function scheduleVideo(accountId: string, connectionId: string, videoId: string, publishAt: string, timeZone: string | undefined, publicationIntent: unknown) {
   return callYoutube(connectionId, async () => {
   requirePublicationIntent(publicationIntent, 'Scheduling this video');
   const instant = resolvePublishInstant(publishAt, timeZone, new Date());
   const { connection, token, video } = await ownedVideo(accountId, connectionId, videoId);
-  const update = buildScheduleBody(video, instant.toISOString());
-  await updateVideo(token, update.part, update.body);
-  const fresh = await getVideo(token, videoId);
+  const plan = approvedReplacement(connection, videoId, instant);
+  const swap = plan ? await replaceBooking(token, connection, plan) : undefined;
+  if (!swap) {
+    const update = buildScheduleBody(video, instant.toISOString());
+    await updateVideo(token, update.part, update.body);
+  }
+  const fresh = swap?.replacement ?? await getVideo(token, videoId);
   const actualMs = fresh.status?.publishAt ? Date.parse(fresh.status.publishAt) : NaN;
   const scheduled = fresh.status?.privacyStatus === 'private' && Number.isFinite(actualMs) && Math.abs(actualMs - instant.getTime()) < 2000;
   const report = visibilityReport('private', fresh.status?.privacyStatus);
   return {
     scheduled,
+    ...(swap && { replacement: { changed: swap.changed, original: publicVideo(connection, swap.original) } }),
     requestedPublishAt: instant.toISOString(),
     actualPublishAt: fresh.status?.publishAt ?? null,
     requestedVisibility: 'private' as const,

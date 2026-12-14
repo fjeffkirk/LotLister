@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { registerTool, listTools } from '../registry';
 import {
   DIRECT_UPLOAD_INSTRUCTIONS,
+  cancelVideoSchedule,
   listConnections,
   prepareMedia,
   publishVideo,
@@ -18,6 +19,7 @@ import { readMcpYoutubeAnalytics, reportNames } from '../../youtube/analytics';
 import { publicOrigin } from '../oauth';
 import { holdUnstartedUpload } from '../../youtube/jobs';
 import { channelInventory, deleteOutsideTopFive } from '../../youtube/cleanup';
+import { scheduleControls } from '../../youtube/scheduling';
 import { deleteFailedMedia, failedMediaCleanupSchema } from '../../youtube/media-cleanup';
 
 const connectionId = z.string().trim().min(8).max(40);
@@ -140,7 +142,8 @@ registerTool({
     const parsed = z.object({ connectionId }).strict().parse(args);
     const current=await connectionStatus(ctx.accountId,parsed.connectionId);
     const reports=listTools(['lotlister.youtube']).filter(t=>t.readOnly && /^youtube_(analytics|realtime|short_comparison|studio_metrics)/.test(t.name)).map(t=>t.name);
-    return {...current,analyticsTools:reports,analyticsReports:reportNames};
+    return {...current,analyticsTools:reports,analyticsReports:reportNames,
+      scheduleControls: scheduleControls({ id: current.connectionId, channelId: current.channelId })};
   },
 });
 
@@ -380,8 +383,29 @@ registerTool({
 });
 
 registerTool({
+  name: 'youtube_video_cancel_schedule',
+  description: 'Cancel one exact future booking while keeping the original private. Requires the current channel ID, video ID, scheduled timestamp with offset and explicit cancellationIntent. Verifies private visibility and no remaining publishAt. A private unscheduled copy is a no-op.',
+  effect: 'youtube', readOnly: false, idempotent: true, openWorld: true,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      connectionId: { type: 'string', minLength: 8, maxLength: 40 },
+      expectedChannelId: { type: 'string', pattern: '^UC[A-Za-z0-9_-]{22}$' },
+      videoId: { type: 'string', pattern: '^[A-Za-z0-9_-]{11}$' },
+      expectedPublishAt: { type: 'string', format: 'date-time' },
+      cancellationIntent: { type: 'boolean', const: true },
+    },
+    required: ['connectionId', 'expectedChannelId', 'videoId', 'expectedPublishAt', 'cancellationIntent'],
+    additionalProperties: false,
+  },
+  async handler(ctx, args) {
+    return cancelVideoSchedule(ctx.accountId, args);
+  },
+});
+
+registerTool({
   name: 'youtube_video_schedule',
-  description: 'Schedule a private, never-published video. Requires publicationIntent true, a future publishAt, and timeZone when publishAt has no offset. YouTube publishes immediately if publishAt is in the past, so those times are rejected. The result is verified by reading the video back.',
+  description: 'Schedule a private, never-published video. Requires publicationIntent true, a future publishAt, and timeZone when publishAt has no offset. Check youtube_connection_status for owner-approved replacements. Scheduling an exact approved replacement first cancels its original booking privately and verifies the vacant slot. Reads results back from YouTube.',
   effect: 'youtube',
   readOnly: false,
   idempotent: true,

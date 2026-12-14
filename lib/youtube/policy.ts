@@ -363,6 +363,26 @@ export function buildPublishBody(existing: YoutubeVideo, visibility: 'public' | 
   };
 }
 
+/** PUT replaces the status part. The null below deliberately omits publishAt
+ * from the wire while preserving every other writable status setting. */
+export function buildPrivateCancellation(existing: YoutubeVideo, expectedPublishAt: string, now = Date.now()) {
+  if (!existing.id || existing.status?.privacyStatus !== 'private') {
+    throw new YoutubeUserError('not_private', 'Only a private video can have its booking cancelled.');
+  }
+  const at = Date.parse(expectedPublishAt);
+  if (!OFFSET_TIME.test(expectedPublishAt) || !Number.isFinite(at) || at <= now) {
+    throw new YoutubeUserError('invalid_time', 'The expected booking must be a future timestamp with an offset.');
+  }
+  if (existing.status.publishAt == null) return null;
+  if (Date.parse(existing.status.publishAt) !== at) {
+    throw new YoutubeUserError('schedule_changed', 'The booking changed. Refresh the video before cancelling.');
+  }
+  return {
+    part: 'status',
+    body: { id: existing.id, status: preservedStatus(existing, { privacyStatus: 'private', publishAt: null }) },
+  };
+}
+
 export function buildScheduleBody(existing: YoutubeVideo, publishAt: string): { part: string; body: Record<string, unknown> } {
   if (!existing.id) throw new YoutubeUserError('not_found', 'YouTube did not return a video id.');
   const blocked = scheduleBlockReason(existing);
