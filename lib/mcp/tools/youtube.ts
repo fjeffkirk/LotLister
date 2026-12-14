@@ -18,7 +18,8 @@ import {
 import { readMcpYoutubeAnalytics, reportNames } from '../../youtube/analytics';
 import { publicOrigin } from '../oauth';
 import { holdUnstartedUpload } from '../../youtube/jobs';
-import { channelInventory, deleteOutsideTopFive } from '../../youtube/cleanup';
+import { deleteOutsideTopFive } from '../../youtube/cleanup';
+import { channelOperations } from '../../youtube/production';
 import { scheduleControls } from '../../youtube/scheduling';
 import { deleteFailedMedia, failedMediaCleanupSchema } from '../../youtube/media-cleanup';
 
@@ -74,12 +75,12 @@ if (process.env.YOUTUBE_MEDIA_CLEANUP_CHANNEL_IDS?.trim()) registerTool({
 
 registerTool({
   name: 'youtube_channel_inventory',
-  description: 'Read the complete owner-authenticated uploads inventory, including private and unlisted videos, ranked by lifetime views. Returns five protected IDs and current visibility. Fails rather than ranking incomplete data. Does not modify videos.',
+  description: 'Read the complete owner-authenticated uploads inventory, including private and unlisted videos, ranked by lifetime views. Returns five protected IDs, visibility, slot conflicts, upload problems and 48-hour coverage when a channel grid is configured. Fails rather than ranking incomplete data. Does not modify videos.',
   effect: 'youtube', readOnly: true, idempotent: true, openWorld: true,
   inputSchema: { type: 'object', properties: { connectionId: { type: 'string' }, expectedChannelId: { type: 'string' } }, required: ['connectionId', 'expectedChannelId'], additionalProperties: false },
   async handler(ctx, args) {
     const parsed = z.object({ connectionId, expectedChannelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/) }).strict().parse(args);
-    return channelInventory(ctx.accountId, parsed.connectionId, parsed.expectedChannelId);
+    return channelOperations(ctx.accountId, parsed, true);
   },
 });
 
@@ -142,7 +143,8 @@ registerTool({
     const parsed = z.object({ connectionId }).strict().parse(args);
     const current=await connectionStatus(ctx.accountId,parsed.connectionId);
     const reports=listTools(['lotlister.youtube']).filter(t=>t.readOnly && /^youtube_(analytics|realtime|short_comparison|studio_metrics)/.test(t.name)).map(t=>t.name);
-    return {...current,analyticsTools:reports,analyticsReports:reportNames,
+    const youtubeTools = listTools(['lotlister.youtube']).map(t => t.name);
+    return {...current,analyticsTools:reports,analyticsReports:reportNames, youtubeTools,
       scheduleControls: scheduleControls({ id: current.connectionId, channelId: current.channelId })};
   },
 });

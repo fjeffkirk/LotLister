@@ -67,7 +67,7 @@ export async function getVideo(token: string, videoId: string): Promise<YoutubeV
  * return a partial list as complete: cap, malformed pages, and missing videos
  * fail closed so a cleanup cannot choose keepers from an incomplete ranking. */
 export async function listChannelVideos(token: string, channelId: string): Promise<YoutubeVideo[]> {
-  const channelResponse = await authed(`${DATA_API}/channels?part=contentDetails&mine=true`, token);
+  const channelResponse = await authed(`${DATA_API}/channels?part=contentDetails&mine=true`, token, { cache: 'no-store' });
   if (!channelResponse.ok) await readError(channelResponse);
   const channels = await channelResponse.json() as { items?: Array<{ id?: string; contentDetails?: { relatedPlaylists?: { uploads?: string } } }> };
   const uploads = channels.items?.find(c => c.id === channelId)?.contentDetails?.relatedPlaylists?.uploads;
@@ -80,7 +80,7 @@ export async function listChannelVideos(token: string, channelId: string): Promi
     pageTokens.add(pageToken);
     const query = new URLSearchParams({ part: 'contentDetails', playlistId: uploads, maxResults: '50' });
     if (pageToken) query.set('pageToken', pageToken);
-    const response = await authed(`${DATA_API}/playlistItems?${query}`, token);
+    const response = await authed(`${DATA_API}/playlistItems?${query}`, token, { cache: 'no-store' });
     if (!response.ok) await readError(response);
     const page = await response.json() as { items?: Array<{ contentDetails?: { videoId?: string } }>; nextPageToken?: string };
     if (!Array.isArray(page.items)) throw new YoutubeUserError('incomplete_inventory', 'YouTube omitted inventory items.');
@@ -96,7 +96,7 @@ export async function listChannelVideos(token: string, channelId: string): Promi
   for (let offset = 0; offset < allIds.length; offset += 50) {
     const batch = allIds.slice(offset, offset + 50);
     const query = new URLSearchParams({ part: 'snippet,status,contentDetails,statistics', id: batch.join(',') });
-    const response = await authed(`${DATA_API}/videos?${query}`, token);
+    const response = await authed(`${DATA_API}/videos?${query}`, token, { cache: 'no-store' });
     if (!response.ok) await readError(response);
     const body = await response.json() as { items?: YoutubeVideo[] };
     if (!Array.isArray(body.items) || body.items.length !== batch.length

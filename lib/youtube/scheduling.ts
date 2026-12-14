@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getVideo, listChannelVideos, updateVideo } from './api';
 import { assertSameChannel, buildPrivateCancellation, buildScheduleBody, resolvePublishInstant } from './policy';
 import { type YoutubeVideo, YoutubeUserError } from './types';
@@ -11,6 +13,13 @@ const binding = {
   cancellationIntent: z.literal(true),
 };
 export const cancellationSchema = z.object({ ...binding, videoId: id, expectedPublishAt: time }).strict();
+export const transferSchema = z.object({
+  ...binding, originalVideoId: id, replacementVideoId: id, expectedPublishAt: time, publicationIntent: z.literal(true),
+}).strict().refine(p => p.originalVideoId !== p.replacementVideoId);
+export const reservationSchema = z.object({
+  connectionId: binding.connectionId, expectedChannelId: binding.expectedChannelId,
+  videoId: id, expectedPublishAt: time.nullable(), publishAt: time, publicationIntent: z.literal(true),
+}).strict();
 const swapSchema = z.object({
   ...binding, originalVideoId: id, replacementVideoId: id, publishAt: time, expiresAt: time,
 }).strict().refine(p => p.originalVideoId !== p.replacementVideoId && Date.parse(p.expiresAt) < Date.parse(p.publishAt));
@@ -36,6 +45,8 @@ function plans(connection: Connection) {
 export function scheduleControls(connection: Connection) {
   return {
     privateCancellation: true,
+    verifiedReservation: true,
+    directReplacement: true,
     approvedReplacements: plans(connection).filter(p => p.expectedChannelId === connection.channelId && Date.parse(p.expiresAt) > Date.now()),
   };
 }
@@ -76,7 +87,12 @@ export async function clearPrivateBooking(token: string, connection: Connection,
   checkVideo(video, p.videoId, connection.channelId);
   const update = buildPrivateCancellation(video, p.expectedPublishAt);
   if (update) await updateVideo(token, update.part, update.body, revision(video));
-  const fresh = update ? await readPrivate(token, p.videoId, connection.channelId) : video;
+  let fresh = update ? await readPrivate(token, p.videoId, connection.channelId) : video;
+  // The first GET may still reflect the previous booking. Retry reads only.
+  if (update && fresh.status?.publishAt && Date.parse(fresh.status.publishAt) === Date.parse(p.expectedPublishAt)) {
+    await delay(700);
+    fresh = await readPrivate(token, p.videoId, connection.channelId);
+  }
   if (fresh.status?.publishAt != null) {
     throw new YoutubeUserError('cancellation_unconfirmed', 'YouTube still reports a scheduled time. Do not schedule a second copy.');
   }
@@ -91,19 +107,60 @@ function checkReady(v: YoutubeVideo) {
   revision(v);
 }
 
-async function verifySlot(token: string, p: Swap, expectedId?: string) {
+async function verifySlot(token: string, p: Swap, expectedId?: string, secondRead = false): Promise<void> {
   const videos = await listChannelVideos(token, p.expectedChannelId);
   const occupants = videos.filter(v => v.status?.publishAt && Date.parse(v.status.publishAt) === Date.parse(p.publishAt));
+  if (!expectedId && !secondRead && occupants.length === 1 && occupants[0].id === p.originalVideoId) {
+    await delay(700);
+    return verifySlot(token, p, undefined, true);
+  }
   if (![p.originalVideoId, p.replacementVideoId].every(id => videos.some(v => v.id === id && v.status?.privacyStatus === 'private'))
     || (expectedId ? occupants.length !== 1 || occupants[0].id !== expectedId : occupants.length !== 0)) {
     conflict('Channel inventory does not match the approved slot. Inspect both videos before retrying.');
   }
 }
 
-async function book(token: string, v: YoutubeVideo, p: Swap) {
+async function book(token: string, v: YoutubeVideo, p: { publishAt: string }) {
   const at = resolvePublishInstant(p.publishAt, undefined, new Date());
   const update = buildScheduleBody(v, at.toISOString());
   await updateVideo(token, update.part, update.body, revision(v));
+}
+
+// A statistics update or thumbnail URL rotation can change the resource tag.
+// Compare persisted fields and still require the latest ETag on the PUT.
+function sameEdition(a: YoutubeVideo, b: YoutubeVideo) {
+  const state = (v: YoutubeVideo) => {
+    const s = v.snippet;
+    return [v.id, s?.channelId, s?.title, s?.description, s?.tags, s?.categoryId,
+      s?.defaultLanguage, s?.defaultAudioLanguage, v.status, v.contentDetails, v.processingDetails?.processingStatus];
+  };
+  return isDeepStrictEqual(state(a), state(b));
+}
+
+export async function reserveSlot(token: string, connection: Connection, input: z.infer<typeof reservationSchema>) {
+  const p = reservationSchema.parse(input);
+  assertSameChannel(p.expectedChannelId, connection.channelId);
+  if (connection.id !== p.connectionId) conflict('Wrong connection for this booking.');
+  const instant = resolvePublishInstant(p.publishAt, undefined, new Date());
+  const videos = await listChannelVideos(token, p.expectedChannelId);
+  if (!videos.some(v => v.id === p.videoId && v.status?.privacyStatus === 'private') ||
+      videos.some(v => v.id !== p.videoId && v.status?.publishAt && Date.parse(v.status.publishAt) === instant.getTime())) {
+    conflict('The video is missing or another video occupies the requested time.');
+  }
+  const current = await readPrivate(token, p.videoId, p.expectedChannelId);
+  checkReady(current);
+  const previous = current.status?.publishAt ?? null;
+  if (previous && Date.parse(previous) === instant.getTime()) return { changed: false, video: current };
+  if (previous == null ? p.expectedPublishAt !== null :
+      !p.expectedPublishAt || Date.parse(previous) <= Date.now() || Date.parse(previous) !== Date.parse(p.expectedPublishAt)) {
+    conflict('The previous booking differs from the expected time. Refresh the video.');
+  }
+  await book(token, current, p);
+  const fresh = await readPrivate(token, p.videoId, p.expectedChannelId);
+  if (!fresh.status?.publishAt || Date.parse(fresh.status.publishAt) !== instant.getTime()) {
+    conflict('YouTube did not confirm the booking. Check the inventory before retrying.');
+  }
+  return { changed: true, video: fresh };
 }
 
 async function pair(token: string, p: Swap) {
@@ -141,7 +198,7 @@ export async function replaceBooking(token: string, connection: Connection, p: S
   });
   await verifySlot(token, p);
   const [kept, ready] = await pair(token, p);
-  if (kept.status?.publishAt != null || ready.status?.publishAt != null || ready.etag !== next.etag) {
+  if (kept.status?.publishAt != null || ready.status?.publishAt != null || !sameEdition(ready, next)) {
     conflict('A video changed after cancellation. Inspect both private videos before scheduling.');
   }
   checkReady(ready);
@@ -153,7 +210,7 @@ export async function replaceBooking(token: string, connection: Connection, p: S
     // Restore only on a definitive rejection, never after a timeout or a
     // concurrent change. The empty slot and both revisions must still match.
     if (error instanceof YoutubeUserError && ['invalidPublishAt', 'invalidVideoMetadata', 'forbidden', 'invalidRequest'].includes(error.code)
-        && !a.status?.publishAt && !b.status?.publishAt && a.etag === cleared.video.etag && b.etag === ready.etag) {
+        && !a.status?.publishAt && !b.status?.publishAt && sameEdition(a, cleared.video) && sameEdition(b, ready)) {
       await verifySlot(token, p);
       await book(token, a, p);
       await verifySlot(token, p, p.originalVideoId);

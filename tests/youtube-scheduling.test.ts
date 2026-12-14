@@ -63,7 +63,10 @@ beforeEach(() => {
         v.etag += '-updated';
       }
       if (mode === 'wrongReadback') v.snippet!.channelId = 'other';
-      if (mode === 'edited') videos[target].etag = 'another-version';
+      if (mode === 'edited') {
+        videos[target].etag = 'another-version';
+        videos[target].snippet!.title = 'A different edit';
+      }
       if (mode === 'newOccupant') videos.third = fixture('third', publishAt);
       if (mode === 'ackLost' && body.id === target) throw new Error('ack lost');
       return json(v);
@@ -116,7 +119,7 @@ describe('approved private replacements', () => {
   beforeEach(() => { vi.stubEnv(config, JSON.stringify([plan])); });
   it('exposes only the authenticated connection plan and verifies a single transfer on repeat', async () => {
     const status = await call('youtube_connection_status', { connectionId });
-    expect(status.scheduleControls).toEqual({ privateCancellation: true, approvedReplacements: [plan] });
+    expect(status.scheduleControls).toMatchObject({ privateCancellation: true, approvedReplacements: [plan] });
     expect(writes).toHaveLength(0);
     expect(await call(scheduleTool, request)).toMatchObject({ scheduled: true,
       replacement: { changed: true, original: { youtubeVideoId: source, privacyStatus: 'private', publishAt: null } },
@@ -171,5 +174,43 @@ describe('approved private replacements', () => {
     mode = 'timeout';
     await expect(call(scheduleTool, request)).rejects.toThrow(/timed out/);
     expect(writes.map(w => w.id)).toEqual([source, target]);
+  });
+});
+
+describe('direct booking controls without a deployment plan', () => {
+  const transfer = { connectionId, expectedChannelId: channelId, originalVideoId: source, replacementVideoId: target,
+    expectedPublishAt: publishAt, publicationIntent: true, cancellationIntent: true };
+  const reserve = { ...request, expectedChannelId: channelId, expectedPublishAt: null };
+  const replaceTool = 'youtube_video_replace_schedule', reserveTool = 'youtube_video_reserve_slot';
+  it('transfers directly and enforces both explicit intents and account binding', async () => {
+    await expect(call(replaceTool, { ...transfer, cancellationIntent: false })).rejects.toThrow();
+    await expect(call(replaceTool, { ...transfer, publicationIntent: false })).rejects.toThrow();
+    await expect(call(replaceTool, transfer, 'other')).rejects.toThrow();
+    expect(writes).toHaveLength(0);
+    await expect(call(replaceTool, transfer)).resolves.toMatchObject({ scheduled: true, changed: true,
+      original: { youtubeVideoId: source, publishAt: null }, video: { youtubeVideoId: target } });
+    await expect(call(replaceTool, transfer)).resolves.toMatchObject({ changed: false });
+    expect(writes.map(w => w.id)).toEqual([source, target]);
+  });
+  it('prevents collisions, recovers a verified empty slot and supports an exact move', async () => {
+    await expect(call(reserveTool, reserve)).rejects.toThrow(/occupies/);
+    delete videos[source].status!.publishAt;
+    await expect(call(reserveTool, reserve)).resolves.toMatchObject({ scheduled: true, changed: true });
+    await expect(call(reserveTool, reserve)).resolves.toMatchObject({ scheduled: true, changed: false });
+    const move = { ...reserve, publishAt: '2098-01-02T05:24:00Z' };
+    await expect(call(reserveTool, move)).rejects.toThrow(/expected/);
+    await expect(call(reserveTool, { ...move, expectedPublishAt: publishAt })).resolves.toMatchObject({ scheduled: true,
+      video: { publishAt: '2098-01-02T05:24:00.000Z' } });
+    expect(writes.map(w => w.id)).toEqual([target, target]);
+  });
+  it('rejects changed processing, identities, missing expected states, or expired times', async () => {
+    for (const patch of [{ expectedChannelId: 'UC' + 'z'.repeat(22) }, { publicationIntent: false },
+      { expectedPublishAt: undefined }, { publishAt: '2000-01-01T00:00:00Z' }]) {
+      await expect(call(reserveTool, { ...reserve, ...patch })).rejects.toThrow();
+    }
+    delete videos[source].status!.publishAt;
+    videos[target].contentDetails = { regionRestriction: { blocked: ['US'] } };
+    await expect(call(reserveTool, reserve)).rejects.toThrow(/unrestricted/);
+    expect(writes).toHaveLength(0);
   });
 });

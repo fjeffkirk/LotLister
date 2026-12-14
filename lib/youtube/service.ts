@@ -6,7 +6,7 @@ import { Readable } from 'stream';
 import { getPublicBaseUrl } from '../ebay';
 import prisma from '../prisma';
 import { getVideo, setThumbnail, updateVideo } from './api';
-import { approvedReplacement, cancellationSchema, clearPrivateBooking, replaceBooking } from './scheduling';
+import { approvedReplacement, cancellationSchema, clearPrivateBooking, replaceBooking, reservationSchema, reserveSlot, transferSchema } from './scheduling';
 import { MAX_THUMBNAIL_BYTES, maxUploadBytes, youtubeCallbackUrl, youtubeConfigured } from './config';
 import { connectionStatus, disconnectConnection, getValidAccessToken, listConnections, markConnectionReconnect, requireOwnedConnection, saveGoogleConnection, settingsView } from './connections';
 import { enqueueVideoUpload, scheduleYoutubeWork, storagePathFor, uploadStatus } from './jobs';
@@ -309,6 +309,28 @@ export async function cancelVideoSchedule(accountId: string, args: unknown) {
       previousPublishAt: video.status?.publishAt ?? null, actualPublishAt: null,
       video: publicVideo(connection, cleared.video),
     };
+  });
+}
+
+export async function reserveVideoSlot(accountId: string, input: unknown) {
+  const p = reservationSchema.parse(input);
+  return callYoutube(p.connectionId, async () => {
+    const { connection, token } = await ownedVideo(accountId, p.connectionId, p.videoId);
+    const result = await reserveSlot(token, connection, p);
+    return { scheduled: true, changed: result.changed, video: publicVideo(connection, result.video) };
+  });
+}
+
+export async function replaceVideoSchedule(accountId: string, input: unknown) {
+  const { expectedPublishAt, ...p } = transferSchema.parse(input);
+  return callYoutube(p.connectionId, async () => {
+    const { connection, token } = await ownedVideo(accountId, p.connectionId, p.replacementVideoId);
+    const at = resolvePublishInstant(expectedPublishAt, undefined, new Date());
+    const result = await replaceBooking(token, connection, {
+      ...p, publishAt: at.toISOString(), expiresAt: new Date(at.getTime() - 300_000).toISOString(),
+    });
+    return { scheduled: true, changed: result.changed, original: publicVideo(connection, result.original),
+      video: publicVideo(connection, result.replacement) };
   });
 }
 
