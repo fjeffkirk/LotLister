@@ -41,11 +41,12 @@ async function call(name: string, args: Record<string, unknown>, accountId = 'ow
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 let videos: Record<string, YoutubeVideo>;
 let writes: { id: string; status: YoutubeVideo['status'] }[];
-let mode: 'normal' | 'ordinary' | 'ignored' | 'rejected' | 'ackLost' | 'timeout' | 'wrongReadback' | 'edited' | 'stale' | 'newOccupant';
+let mode: 'normal' | 'ordinary' | 'ignored' | 'rejected' | 'ackLost' | 'timeout' | 'wrongReadback' | 'edited' | 'stale' | 'newOccupant' | 'lag' | 'otherBooking';
 beforeEach(() => {
   mode = 'normal';
   writes = [];
   videos = { [source]: fixture(source, publishAt), [target]: fixture(target) };
+  const staleReads = new Map<string, YoutubeVideo>();
   vi.stubEnv(config, '');
   vi.stubGlobal('fetch', vi.fn(async (raw: string, options: RequestInit) => {
     const url = new URL(raw);
@@ -58,11 +59,13 @@ beforeEach(() => {
       if (mode === 'stale') return json({ error: { status: 'conditionNotMet' } }, 412);
       if (body.id === target && mode === 'rejected') return json({ error: { errors: [{ reason: 'invalidPublishAt' }] } }, 400);
       if (body.id === target && mode === 'timeout') throw new Error('timed out');
+      if (mode === 'lag') staleReads.set(body.id, structuredClone(v));
       if (mode !== 'ignored') {
         v.status = { uploadStatus: 'processed', ...body.status };
         v.etag += '-updated';
       }
       if (mode === 'wrongReadback') v.snippet!.channelId = 'other';
+      if (mode === 'otherBooking') v.status!.publishAt = '2098-01-02T05:55:00Z';
       if (mode === 'edited') {
         videos[target].etag = 'another-version';
         videos[target].snippet!.title = 'A different edit';
@@ -73,7 +76,13 @@ beforeEach(() => {
     }
     if (url.pathname.endsWith('/channels')) return json({ items: [{ id: channelId, contentDetails: { relatedPlaylists: { uploads: 'list' } } }] });
     if (url.pathname.endsWith('/playlistItems')) return json({ items: Object.keys(videos).map(videoId => ({ contentDetails: { videoId } })) });
-    return json({ items: url.searchParams.get('id')!.split(',').map(id => videos[id]) });
+    const ids = url.searchParams.get('id')!;
+    if (staleReads.has(ids)) {
+      const prior = staleReads.get(ids);
+      staleReads.delete(ids);
+      return json({ items: [prior] });
+    }
+    return json({ items: ids.split(',').map(id => videos[id]) });
   }));
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
@@ -191,6 +200,24 @@ describe('direct booking controls without a deployment plan', () => {
       original: { youtubeVideoId: source, publishAt: null }, video: { youtubeVideoId: target } });
     await expect(call(replaceTool, transfer)).resolves.toMatchObject({ changed: false });
     expect(writes.map(w => w.id)).toEqual([source, target]);
+  });
+  it('waits for both delayed readbacks without repeating either write', async () => {
+    mode = 'lag';
+    await expect(call(replaceTool, transfer)).resolves.toMatchObject({ scheduled: true,
+      original: { publishAt: null }, video: { publishAt: new Date(publishAt).toISOString() } });
+    expect(writes.map(w => w.id)).toEqual([source, target]);
+  });
+  it('recovers the first stale read of a new booking without issuing another PUT', async () => {
+    mode = 'lag';
+    delete videos[source].status!.publishAt;
+    await expect(call(reserveTool, reserve)).resolves.toMatchObject({ scheduled: true, changed: true });
+    expect(writes.map(w => w.id)).toEqual([target]);
+  });
+  it('stops immediately when a different booking appears during cancellation', async () => {
+    mode = 'otherBooking';
+    await expect(call(replaceTool, transfer)).rejects.toThrow(/cancellation_unconfirmed/);
+    expect(writes.map(w => w.id)).toEqual([source]);
+    expect(videos[source].status?.publishAt).toBe('2098-01-02T05:55:00Z');
   });
   it('prevents collisions, recovers a verified empty slot and supports an exact move', async () => {
     await expect(call(reserveTool, reserve)).rejects.toThrow(/occupies/);

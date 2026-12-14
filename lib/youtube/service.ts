@@ -6,7 +6,7 @@ import { Readable } from 'stream';
 import { getPublicBaseUrl } from '../ebay';
 import prisma from '../prisma';
 import { getVideo, setThumbnail, updateVideo } from './api';
-import { approvedReplacement, cancellationSchema, clearPrivateBooking, replaceBooking, reservationSchema, reserveSlot, transferSchema } from './scheduling';
+import { approvedReplacement, cancellationSchema, clearPrivateBooking, readBookingChange, replaceBooking, reservationSchema, reserveSlot, transferSchema } from './scheduling';
 import { MAX_THUMBNAIL_BYTES, maxUploadBytes, youtubeCallbackUrl, youtubeConfigured } from './config';
 import { connectionStatus, disconnectConnection, getValidAccessToken, listConnections, markConnectionReconnect, requireOwnedConnection, saveGoogleConnection, settingsView } from './connections';
 import { enqueueVideoUpload, scheduleYoutubeWork, storagePathFor, uploadStatus } from './jobs';
@@ -345,7 +345,8 @@ export async function scheduleVideo(accountId: string, connectionId: string, vid
     const update = buildScheduleBody(video, instant.toISOString());
     await updateVideo(token, update.part, update.body);
   }
-  const fresh = swap?.replacement ?? await getVideo(token, videoId);
+  const fresh = swap?.replacement ?? await readBookingChange(token, videoId, connection.channelId,
+    video.status?.publishAt ?? null, instant.toISOString());
   const actualMs = fresh.status?.publishAt ? Date.parse(fresh.status.publishAt) : NaN;
   const scheduled = fresh.status?.privacyStatus === 'private' && Number.isFinite(actualMs) && Math.abs(actualMs - instant.getTime()) < 2000;
   const report = visibilityReport('private', fresh.status?.privacyStatus);

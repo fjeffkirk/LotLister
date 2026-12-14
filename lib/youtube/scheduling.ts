@@ -79,6 +79,22 @@ async function readPrivate(token: string, videoId: string, channelId: string) {
   return checkVideo(await getVideo(token, videoId), videoId, channelId);
 }
 
+// YouTube can acknowledge a PUT while videos.list still returns the old
+// booking. Poll only the prior state, never retry the PUT. A third state,
+// changed visibility or a different channel immediately stops reconciliation.
+export async function readBookingChange(token: string, videoId: string, channelId: string,
+  previous: string | null, requested: string | null) {
+  const instant = (value?: string | null) => value == null ? null : Date.parse(value);
+  let video = await readPrivate(token, videoId, channelId);
+  for (const ms of [350, 900, 1800]) {
+    const actual = instant(video.status?.publishAt);
+    if (actual === instant(requested) || actual !== instant(previous)) break;
+    await delay(ms);
+    video = await readPrivate(token, videoId, channelId);
+  }
+  return video;
+}
+
 export async function clearPrivateBooking(token: string, connection: Connection, video: YoutubeVideo,
   input: z.infer<typeof cancellationSchema>) {
   const p = cancellationSchema.parse(input);
@@ -87,12 +103,7 @@ export async function clearPrivateBooking(token: string, connection: Connection,
   checkVideo(video, p.videoId, connection.channelId);
   const update = buildPrivateCancellation(video, p.expectedPublishAt);
   if (update) await updateVideo(token, update.part, update.body, revision(video));
-  let fresh = update ? await readPrivate(token, p.videoId, connection.channelId) : video;
-  // The first GET may still reflect the previous booking. Retry reads only.
-  if (update && fresh.status?.publishAt && Date.parse(fresh.status.publishAt) === Date.parse(p.expectedPublishAt)) {
-    await delay(700);
-    fresh = await readPrivate(token, p.videoId, connection.channelId);
-  }
+  const fresh = update ? await readBookingChange(token, p.videoId, connection.channelId, p.expectedPublishAt, null) : video;
   if (fresh.status?.publishAt != null) {
     throw new YoutubeUserError('cancellation_unconfirmed', 'YouTube still reports a scheduled time. Do not schedule a second copy.');
   }
@@ -110,9 +121,10 @@ function checkReady(v: YoutubeVideo) {
 async function verifySlot(token: string, p: Swap, expectedId?: string, secondRead = false): Promise<void> {
   const videos = await listChannelVideos(token, p.expectedChannelId);
   const occupants = videos.filter(v => v.status?.publishAt && Date.parse(v.status.publishAt) === Date.parse(p.publishAt));
-  if (!expectedId && !secondRead && occupants.length === 1 && occupants[0].id === p.originalVideoId) {
+  if (!secondRead && ((!expectedId && occupants.length === 1 && occupants[0].id === p.originalVideoId)
+    || (expectedId && occupants.length === 0))) {
     await delay(700);
-    return verifySlot(token, p, undefined, true);
+    return verifySlot(token, p, expectedId, true);
   }
   if (![p.originalVideoId, p.replacementVideoId].every(id => videos.some(v => v.id === id && v.status?.privacyStatus === 'private'))
     || (expectedId ? occupants.length !== 1 || occupants[0].id !== expectedId : occupants.length !== 0)) {
@@ -156,7 +168,7 @@ export async function reserveSlot(token: string, connection: Connection, input: 
     conflict('The previous booking differs from the expected time. Refresh the video.');
   }
   await book(token, current, p);
-  const fresh = await readPrivate(token, p.videoId, p.expectedChannelId);
+  const fresh = await readBookingChange(token, p.videoId, p.expectedChannelId, previous, p.publishAt);
   if (!fresh.status?.publishAt || Date.parse(fresh.status.publishAt) !== instant.getTime()) {
     conflict('YouTube did not confirm the booking. Check the inventory before retrying.');
   }
@@ -205,11 +217,18 @@ export async function replaceBooking(token: string, connection: Connection, p: S
   try {
     await book(token, ready, p);
   } catch (error) {
-    const [a, b] = await pair(token, p);
-    if (confirmed(p, a, b)) return { original: a, replacement: b, changed: true };
+    const rejected = error instanceof YoutubeUserError &&
+      ['invalidPublishAt', 'invalidVideoMetadata', 'forbidden', 'invalidRequest'].includes(error.code);
+    const b = rejected ? await readPrivate(token, p.replacementVideoId, p.expectedChannelId)
+      : await readBookingChange(token, p.replacementVideoId, p.expectedChannelId, null, p.publishAt);
+    const a = await readPrivate(token, p.originalVideoId, p.expectedChannelId);
+    if (confirmed(p, a, b)) {
+      await verifySlot(token, p, p.replacementVideoId);
+      return { original: a, replacement: b, changed: true };
+    }
     // Restore only on a definitive rejection, never after a timeout or a
     // concurrent change. The empty slot and both revisions must still match.
-    if (error instanceof YoutubeUserError && ['invalidPublishAt', 'invalidVideoMetadata', 'forbidden', 'invalidRequest'].includes(error.code)
+    if (rejected
         && !a.status?.publishAt && !b.status?.publishAt && sameEdition(a, cleared.video) && sameEdition(b, ready)) {
       await verifySlot(token, p);
       await book(token, a, p);
@@ -218,7 +237,9 @@ export async function replaceBooking(token: string, connection: Connection, p: S
     }
     throw error;
   }
-  const [original, replacement] = await pair(token, p);
+  const replacement = await readBookingChange(token, p.replacementVideoId, p.expectedChannelId, null, p.publishAt);
+  const original = await readPrivate(token, p.originalVideoId, p.expectedChannelId);
   if (!confirmed(p, original, replacement)) conflict('YouTube did not confirm the transfer. Inspect both videos before retrying.');
+  await verifySlot(token, p, p.replacementVideoId);
   return { original, replacement, changed: true };
 }
