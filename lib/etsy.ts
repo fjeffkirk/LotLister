@@ -704,6 +704,40 @@ function dailyRevenue(from: Date, to: Date, receipts: EtsyReceipt[], kind:'sales
   return days.map((day) => Math.round((totals.get(day) ?? 0) * 100) / 100);
 }
 
+function dailyProfitSeries(
+  from: Date,
+  to: Date,
+  receipts: EtsyReceipt[],
+  catalog: ReturnType<typeof buildMarginCatalog>,
+  marginRate: number,
+  totalAds: number
+): number[] {
+  const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
+  const days: string[] = [];
+  for (let time = from.getTime(); time <= to.getTime(); time += 24 * 60 * 60 * 1000) {
+    const key = format.format(new Date(time));
+    if (days[days.length - 1] !== key) days.push(key);
+  }
+  const end = format.format(to);
+  if (days[days.length - 1] !== end) days.push(end);
+  const byDay = new Map<string, EtsyReceipt[]>(days.map((day) => [day, []]));
+  for (const receipt of receipts) {
+    if (!receipt.created_timestamp) continue;
+    const key = format.format(new Date(receipt.created_timestamp * 1000));
+    byDay.get(key)?.push(receipt);
+  }
+  const adsPerDay = days.length > 0 ? totalAds / days.length : 0;
+  return days.map((day) => {
+    const list = byDay.get(day) ?? [];
+    return etsyRangeProfit(
+      list.map((receipt) => ({ merchandise: receiptParts(receipt).merchandise, lines: receiptLines(receipt) })),
+      catalog,
+      marginRate,
+      adsPerDay
+    ).profit;
+  });
+}
+
 function summarize(receipts: EtsyReceipt[]) {
   return receipts.reduce(
     (totals, receipt) => {
@@ -827,10 +861,12 @@ export async function getEtsyDashboard(
         dailyWithShipping: dailyRevenue(window.from,window.to,current,'gross'),
         dailyUnits: dailyRevenue(window.from,window.to,current,'units'),
         dailyOrders: dailyRevenue(window.from,window.to,current,'orders'),
+        dailyProfit: dailyProfitSeries(window.from, window.to, current, catalog, marginRate, ads ?? 0),
         prior: {
           daily: dailyRevenue(prevFrom,prevTo,prior,'gross'),
           dailyOrders: dailyRevenue(prevFrom,prevTo,prior,'orders'),
           dailyUnits: dailyRevenue(prevFrom,prevTo,prior,'units'),
+          dailyProfit: dailyProfitSeries(prevFrom, prevTo, prior, catalog, marginRate, priorAds ?? 0),
           shipping:previous.shipping,
           revenue: Math.round(previous.revenue * 100) / 100,
           profit: priorProfit.profit,

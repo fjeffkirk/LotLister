@@ -1,5 +1,5 @@
 'use client';
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import {
   batches,
@@ -26,44 +26,106 @@ const periods = {
   custom: 'Custom dates',
 };
 type Period = keyof typeof periods;
-const metrics = ['Sales', 'Orders', 'Items sold'];
-const metricValue = (index: number, v: number) => (index === 0 ? money(v) : v.toLocaleString());
+const metrics = ['Sales', 'Orders', 'Items sold', 'Est. profit'];
+const isMoneyMetric = (index: number) => index === 0 || index === 3;
+const metricValue = (index: number, v: number) => (isMoneyMetric(index) ? money(v) : v.toLocaleString());
 const offset = (day: string, n: number) =>
   new Date(Date.parse(day + 'T00:00Z') + n * 86400000).toISOString().slice(0, 10);
+
+const OVERVIEW_SNAP_PREFIX = 'lotlister.overviewDash.v1:';
+type PartialDash = Partial<DashboardData>;
+
+function readDashSnap(query: string): PartialDash | null {
+  try {
+    const raw = window.sessionStorage.getItem(OVERVIEW_SNAP_PREFIX + query);
+    return raw ? (JSON.parse(raw) as PartialDash) : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDashSnap(query: string, snap: PartialDash) {
+  try {
+    window.sessionStorage.setItem(OVERVIEW_SNAP_PREFIX + query, JSON.stringify(snap));
+  } catch {
+    // Ignore storage errors.
+  }
+}
 
 type Figures = {
   daily: number[];
   dailyOrders?: number[];
   dailyUnits?: number[];
+  dailyProfit?: number[];
   orders: number;
   units: number;
   revenue: number;
+  profit: number;
+  adSpend?: number;
 };
-function chartData(data: DashboardData | null) {
+
+function chartData(data: PartialDash | null) {
   const values: Partial<Record<Channel, { now: Figures; prior?: Figures }>> = {};
   if (data?.shopify?.status === 'ok' && data.shopify.data.state === 'ok') {
     const s = data.shopify.data.focus;
-    if (s) values.shopify = { now: s, prior: s.prior && { ...s.prior, daily: s.prior.daily || [] } };
+    if (s) {
+      values.shopify = {
+        now: { ...s, profit: s.net, adSpend: s.adSpend, dailyProfit: s.dailyProfit || [] },
+        prior: s.prior && {
+          ...s.prior,
+          profit: s.prior.net,
+          daily: s.prior.daily || [],
+          dailyProfit: s.prior.dailyProfit || [],
+        },
+      };
+    }
   }
-  if (data?.sales.status === 'ok') {
+  if (data?.sales?.status === 'ok') {
     const s = data.sales.data.focus?.summary,
       p = data.sales.data.prior;
-    if (s)
+    if (s) {
       values.ebay = {
-        now: { ...s, revenue: s.gross },
-        prior: p && { ...p, revenue: p.gross, daily: p.daily || [] },
+        now: { ...s, revenue: s.gross, profit: s.net, adSpend: s.adFees ?? 0, dailyProfit: s.dailyProfit || [] },
+        prior: p && {
+          ...p,
+          revenue: p.gross,
+          profit: p.net,
+          daily: p.daily || [],
+          dailyProfit: p.dailyProfit || [],
+        },
       };
+    }
   }
   if (data?.etsy?.status === 'ok' && data.etsy.data.state === 'ok') {
     const e = data.etsy.data,
       p = e.prior;
     values.etsy = {
-      now: { ...e, daily: e.dailyWithShipping || e.daily, revenue: e.revenue + e.shipping },
-      prior: p && { ...p, revenue: p.revenue + (p.shipping || 0), daily: p.daily || [] },
+      now: {
+        ...e,
+        daily: e.dailyWithShipping || e.daily,
+        dailyProfit: e.dailyProfit || [],
+        revenue: e.revenue + e.shipping,
+        profit: e.profit ?? 0,
+        adSpend: e.fees ?? 0,
+      },
+      prior: p && {
+        ...p,
+        revenue: p.revenue + (p.shipping || 0),
+        profit: p.profit ?? 0,
+        daily: p.daily || [],
+        dailyProfit: p.dailyProfit || [],
+      },
     };
   }
   return values;
 }
+
+function compactAxis(v: number, asMoney: boolean): string {
+  const sign = v < 0 ? '-' : '';
+  const body = Math.abs(v).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 });
+  return `${sign}${asMoney ? '$' : ''}${body}`;
+}
+
 function Trend({
   current,
   prior,
@@ -76,11 +138,20 @@ function Trend({
   metric: number;
 }) {
   const [hover, highlight] = useState<number | null>(null);
-  const max = Math.max(...current, ...prior, 1);
-  const step = Math.pow(10, Math.floor(Math.log10(max)) - 1);
-  const top = Math.max(metric ? 4 : 1, Math.ceil(max / (step * 4)) * step * 4);
+  const asMoney = isMoneyMetric(metric);
+  const all = [...current, ...prior, 0];
+  const rawMax = Math.max(...all);
+  const rawMin = Math.min(...all);
+  const span = Math.max(rawMax - rawMin, asMoney ? 1 : 4);
+  const step = Math.pow(10, Math.floor(Math.log10(span)) - 1);
+  const unit = Math.max(step, asMoney ? 0.25 : 1);
+  const top = Math.max(0, Math.ceil(rawMax / (unit * 4)) * unit * 4);
+  const bottom = rawMin < 0 ? Math.floor(rawMin / (unit * 4)) * unit * 4 : 0;
+  const range = Math.max(top - bottom, asMoney ? 1 : 4);
+
   const x = (i: number) => (current.length === 1 ? 320 : 64 + (548 * i) / (current.length - 1));
-  const y = (v: number) => 190 - (165 * v) / top;
+  const y = (v: number) => 190 - (165 * (v - bottom)) / range;
+  const zeroY = y(0);
   const points = (a: number[]) => a.map((n, i) => x(i) + ',' + y(n)).join(' ');
   const index = hover != null && hover < current.length ? hover : null;
   const ticks = Array.from({ length: Math.min(7, current.length) }, (_, i) =>
@@ -100,15 +171,18 @@ function Trend({
             <stop offset="1" stopColor="#4875ee" stopOpacity=".02" />
           </linearGradient>
         </defs>
-        {[0, 1, 2, 3, 4].map((i) => (
-          <g key={i}>
-            <line x1={64} x2={612} y1={y((i * top) / 4)} y2={y((i * top) / 4)} stroke="#2c3441" />
-            <text x={54} y={y((i * top) / 4) + 4} textAnchor="end">
-              {metric ? '' : '$'}
-              {((i * top) / 4).toLocaleString('en-US', { notation: 'compact', maximumFractionDigits: 1 })}
-            </text>
-          </g>
-        ))}
+        {[0, 1, 2, 3, 4].map((i) => {
+          const val = bottom + (i * range) / 4;
+          return (
+            <g key={i}>
+              <line x1={64} x2={612} y1={y(val)} y2={y(val)} stroke="#2c3441" />
+              <text x={54} y={y(val) + 4} textAnchor="end">
+                {compactAxis(val, asMoney)}
+              </text>
+            </g>
+          );
+        })}
+        {bottom < 0 && <line x1={64} x2={612} y1={zeroY} y2={zeroY} stroke="#44516b" strokeDasharray="3 3" />}
         {ticks.map((i, k) => (
           <text
             key={k}
@@ -124,54 +198,61 @@ function Trend({
           <polyline points={points(prior)} fill="none" stroke="#8491a6" strokeDasharray="6 6" strokeWidth="2" />
         )}
         <polygon
-          points={'64,190 ' + points(current) + ' 612,190'}
+          points={'64,' + zeroY + ' ' + points(current) + ' 612,' + zeroY}
           fill={current.length > 1 ? 'url(#fill)' : 'none'}
         />
         <polyline points={points(current)} fill="none" stroke="#74a3ff" strokeWidth="3" strokeLinejoin="round" />
-        {current.map((v, i) => (
-          <g
-            key={i}
-            className="point"
-            tabIndex={0}
-            role="img"
-            aria-label={dateLabel(offset(start, i)) + ' ' + metricValue(metric, v)}
-            onFocus={() => highlight(i)}
-            onBlur={() => highlight(null)}
-            onMouseEnter={() => highlight(i)}
-            onClick={() => highlight(i)}
-          >
-            {current.length === 1 && (
-              <>
-                <rect
-                  x={222}
-                  width={72}
-                  y={y(prior[0] || 0)}
-                  height={190 - y(prior[0] || 0)}
-                  fill="#6c7c9a"
-                  rx={5}
+        {current.map((v, i) => {
+          const priorVal = prior[0] || 0;
+          const priorTop = Math.min(y(priorVal), zeroY);
+          const priorHeight = Math.abs(zeroY - y(priorVal));
+          const currTop = Math.min(y(v), zeroY);
+          const currHeight = Math.abs(zeroY - y(v));
+          return (
+            <g
+              key={i}
+              className="point"
+              tabIndex={0}
+              role="img"
+              aria-label={dateLabel(offset(start, i)) + ' ' + metricValue(metric, v)}
+              onFocus={() => highlight(i)}
+              onBlur={() => highlight(null)}
+              onMouseEnter={() => highlight(i)}
+              onClick={() => highlight(i)}
+            >
+              {current.length === 1 && (
+                <>
+                  <rect x={222} width={72} y={priorTop} height={priorHeight} fill="#6c7c9a" rx={5} />
+                  <rect
+                    x={338}
+                    width={72}
+                    y={currTop}
+                    height={currHeight}
+                    fill={v < 0 ? '#e06c75' : '#6797fa'}
+                    rx={5}
+                  />
+                </>
+              )}
+              {current.length > 1 && (
+                <circle
+                  cx={x(i)}
+                  cy={y(v)}
+                  r={current.length < 15 || index === i ? 4 : 0}
+                  fill={v < 0 ? '#e06c75' : '#88b0ff'}
+                  stroke="#141820"
+                  strokeWidth="2"
                 />
-                <rect x={338} width={72} y={y(v)} height={190 - y(v)} fill="#6797fa" rx={5} />
-              </>
-            )}
-            {current.length > 1 && (
-              <circle
-                cx={x(i)}
-                cy={y(v)}
-                r={current.length < 15 || index === i ? 4 : 0}
-                fill="#88b0ff"
-                stroke="#141820"
-                strokeWidth="2"
+              )}
+              <rect
+                x={x(i) - 274 / Math.max(1, current.length - 1)}
+                y={8}
+                width={548 / Math.max(1, current.length - 1)}
+                height={184}
+                fill="transparent"
               />
-            )}
-            <rect
-              x={x(i) - 274 / Math.max(1, current.length - 1)}
-              y={8}
-              width={548 / Math.max(1, current.length - 1)}
-              height={184}
-              fill="transparent"
-            />
-          </g>
-        ))}
+            </g>
+          );
+        })}
         {index !== null && (
           <g pointerEvents="none" transform={'translate(' + Math.max(65, Math.min(456, x(index) - 80)) + ',14)'}>
             <rect width="160" height="69" rx="8" fill="#242e41" stroke="#44516b" />
@@ -210,54 +291,96 @@ export default function Home() {
   const [range, setRange] = useState<Period>('1d');
   const [from, changeFrom] = useState(offset(today, -6)),
     [to, changeTo] = useState(today);
-  const [data, setData] = useState<DashboardData | null>(null);
+  const [data, setData] = useState<PartialDash | null>(null);
+  const [pendingStores, setPendingStores] = useState<Channel[]>([]);
   const [error, fail] = useState(false),
     [metric, setMetric] = useState(0);
+  const dataRef = useRef<PartialDash | null>(null);
+  const lastQueryRef = useRef<string>('');
   const custom = range === 'custom';
   const end = custom ? to : range === 'yesterday' ? offset(today, -1) : today;
   const start = custom ? from : offset(end, 1 - (parseInt(range) || 1));
   const days = Math.round((Date.parse(end) - Date.parse(start)) / 86400000) + 1;
   const valid = days >= 1 && days <= 366 && end <= today;
   const query = custom ? 'from=' + from + '&to=' + to : 'range=' + range;
+
   useEffect(() => {
     const ctrl = new AbortController();
-    setData(null);
     fail(false);
-    if (!valid) return;
-    const timer = setTimeout(
-      () =>
-        fetch('/api/dashboard?' + query, { signal: ctrl.signal, cache: 'no-store' })
+    if (!valid) {
+      dataRef.current = null;
+      setData(null);
+      setPendingStores([]);
+      return;
+    }
+
+    // Hydrate immediately from sessionStorage snapshot on range change / page refresh so numbers paint at 0ms.
+    if (lastQueryRef.current !== query) {
+      const snap = readDashSnap(query);
+      lastQueryRef.current = query;
+      dataRef.current = snap;
+      setData(snap);
+    }
+
+    const targets: Channel[] = scope === 'all' ? [...stores] : [scope];
+    setPendingStores(targets);
+    const refreshParam = cycle > 0 ? '&refresh=1' : '';
+    const tz = new Date().getTimezoneOffset();
+    let failedCount = 0;
+
+    Promise.all(
+      targets.map((ch) =>
+        fetch(`/api/dashboard?channel=${ch}&tz=${tz}&${query}${refreshParam}`, {
+          signal: ctrl.signal,
+          cache: 'no-store',
+        })
           .then((r) => r.json())
           .then((b) => {
             if (!b.success) throw new Error();
-            if (!ctrl.signal.aborted) setData(b.data);
+            if (ctrl.signal.aborted) return;
+            const merged: PartialDash = { ...(dataRef.current ?? {}), ...(b.data as PartialDash) };
+            dataRef.current = merged;
+            writeDashSnap(query, merged);
+            setData(merged);
           })
           .catch(() => {
-            if (!ctrl.signal.aborted) fail(true);
+            if (ctrl.signal.aborted) return;
+            failedCount += 1;
+            if (failedCount === targets.length && !dataRef.current) fail(true);
+          })
+          .finally(() => {
+            if (!ctrl.signal.aborted) {
+              setPendingStores((prev) => prev.filter((item) => item !== ch));
+            }
           }),
-      150,
+      ),
     );
+
     return () => {
-      clearTimeout(timer);
       ctrl.abort();
     };
-  }, [cycle, query, valid]);
+  }, [cycle, query, scope, valid]);
+
   const byStore = chartData(data);
   const sources = scope === 'all' ? stores : [scope];
   const included = sources.filter((s) => byStore[s]);
-  const missing = sources.filter((s) => !byStore[s]);
+  const missing = sources.filter((s) => !byStore[s] && !pendingStores.includes(s));
   const totals = (mode: 'now' | 'prior') => {
     const figures = included.map((s) => byStore[s]![mode]);
-    const sums = ([0, 1, 2] as const).map((i) =>
-      figures.reduce((n, x) => n + (x ? [x.revenue, x.orders, x.units][i] : 0), 0),
+    const sums = ([0, 1, 2, 3] as const).map((i) =>
+      figures.reduce((n, x) => n + (x ? [x.revenue, x.orders, x.units, x.profit][i] : 0), 0),
     );
     const series = Array.from({ length: valid ? days : 0 }, (_, i) =>
-      figures.reduce((n, x) => n + (x ? [x.daily, x.dailyOrders, x.dailyUnits][metric]?.[i] || 0 : 0), 0),
+      figures.reduce(
+        (n, x) => n + (x ? [x.daily, x.dailyOrders, x.dailyUnits, x.dailyProfit][metric]?.[i] || 0 : 0),
+        0,
+      ),
     );
     return { sums, series };
   };
   const now = totals('now'),
     prior = totals('prior');
+  const estAdSpend = included.reduce((n, s) => n + (byStore[s]!.now.adSpend || 0), 0);
   const canShow = !!data && !!included.length;
   const loaded = available.length > 0;
   const production = rows.filter((r) => !r.issue && r.family !== 'Pick & pack');
@@ -321,7 +444,20 @@ export default function Home() {
           <section className="panel perf">
             <div className="kpis">
               {metrics.map((name, i) => {
-                const delta = prior.sums[i] > 0 ? (now.sums[i] / prior.sums[i] - 1) * 100 : null;
+                const delta =
+                  i === 3
+                    ? prior.sums[3] !== 0
+                      ? ((now.sums[3] - prior.sums[3]) / Math.abs(prior.sums[3])) * 100
+                      : null
+                    : prior.sums[i] > 0
+                      ? (now.sums[i] / prior.sums[i] - 1) * 100
+                      : null;
+                const profitSub =
+                  i === 3 && canShow
+                    ? delta == null
+                      ? `Est. ads ${money(estAdSpend)}`
+                      : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}% · ads ${money(estAdSpend)}`
+                    : null;
                 return (
                   <button
                     key={name}
@@ -330,13 +466,17 @@ export default function Home() {
                     onClick={() => setMetric(i)}
                   >
                     <span>{name}</span>
-                    <b>{canShow ? metricValue(i, now.sums[i]) : '—'}</b>
+                    <b className={i === 3 && canShow && now.sums[3] < 0 ? 'negative' : ''}>
+                      {canShow ? metricValue(i, now.sums[i]) : '—'}
+                    </b>
                     <small className={delta != null && delta < 0 ? 'negative' : ''}>
                       {!canShow
                         ? ''
-                        : delta == null
-                          ? 'No prior sales'
-                          : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
+                        : profitSub != null
+                          ? profitSub
+                          : delta == null
+                            ? 'No prior sales'
+                            : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
                     </small>
                   </button>
                 );
@@ -348,7 +488,7 @@ export default function Home() {
               <div className="empty">
                 {!valid
                   ? 'Check dates'
-                  : error || data
+                  : error || (data && pendingStores.length === 0)
                     ? 'Sales unavailable. Refresh to retry.'
                     : 'Loading sales…'}
               </div>
@@ -358,9 +498,14 @@ export default function Home() {
                 <span>{valid ? dateLabel(start) + (days > 1 ? ' to ' + dateLabel(end) : '') : ''}</span>
                 <span>Previous period</span>
               </div>
-              <Link className="linker" href={report}>
-                Sales reports →
-              </Link>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
+                <Link className="linker" href="/ads">
+                  Est. ads {canShow ? money(estAdSpend) : ''} →
+                </Link>
+                <Link className="linker" href={report}>
+                  Sales reports →
+                </Link>
+              </div>
             </div>
           </section>
           <section className="panel workcard">
@@ -534,24 +679,11 @@ export default function Home() {
                 );
               })}
             </div>
-            {byStore.shopify &&
-              (scope === 'all' || scope === 'shopify') &&
-              data?.shopify?.status === 'ok' &&
-              data.shopify.data.focus && (
-                <div className="rows">
-                  <div className="rline">
-                    Shopify est. profit <strong>{money(data.shopify.data.focus.net)}</strong>
-                  </div>
-                  <Link className="linker" href="/ads">
-                    Review ad spend →
-                  </Link>
-                </div>
-              )}
           </section>
         </div>
         <p className="fine">
-          Sales include shipping before tax. Date filters apply to sales. Open orders and production always show
-          current outstanding work.
+          Sales include shipping before tax. Est. profit subtracts item cost, fees, shipping, and estimated ad spend.
+          Date filters apply to sales and profit. Open orders and production always show current outstanding work.
         </p>
       </main>
     </div>

@@ -112,6 +112,8 @@ export type AdBudgetPageData = {
   recentEntries: { id: string; date: string; amount: string }[];
   /** Carry-forward ad spend per local calendar day in the current range. */
   dailySpend: { name: string; value: number }[];
+  /** Carry-forward ad spend per local calendar day in the prior comparison range. */
+  prevDailySpend: { name: string; value: number }[];
 };
 
 function carryForwardAmount(raw: { date: Date; amount: unknown }[], dayMs: number): number {
@@ -173,11 +175,15 @@ export async function getAllAdBudgetData(
     .slice(0, recentCount)
     .map((e) => ({ id: e.id, date: e.date.toISOString(), amount: e.amount.toString() }));
 
+  const currentDaily = dailySpendSeries(from, to, raw);
+  const prevDaily = dailySpendSeries(prevFrom, prevTo, raw);
+
   return {
-    currentSpend:  computeSpend(from, to),
-    prevSpend:     computeSpend(prevFrom, prevTo),
+    currentSpend:  currentDaily.reduce((sum, d) => sum + d.value, 0),
+    prevSpend:     prevDaily.reduce((sum, d) => sum + d.value, 0),
     dailyBudget:   computeDailyBudget(to),
     recentEntries,
-    dailySpend:    dailySpendSeries(from, to, raw),
+    dailySpend:    currentDaily,
+    prevDailySpend: prevDaily,
   };
 }

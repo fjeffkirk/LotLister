@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { isUnauthorized, requireSession } from '@/lib/require-session';
+import { cachedSWR } from '@/lib/dashboard-cache';
 import { etsyCatalog, etsyQueue } from '@/lib/etsy';
 import { listActiveListings } from '@/lib/ebay-price-live';
 import { ebayQueue } from '@/lib/ebay-dashboard';
@@ -7,7 +8,7 @@ import { ShopifyClient } from '@/lib/shopify/client';
 import { resolveShopifyConfig } from '@/lib/shopify/config';
 import { shopifyAdminUrl } from '@/lib/shopify/admin-url';
 import { listLowStockItems } from '@/lib/queries/ops';
-import type { Catalog } from '@/lib/operations';
+import type { Catalog, Queue } from '@/lib/operations';
 import prisma from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
@@ -85,22 +86,31 @@ export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const source = params.get('source'),
     kind = params.get('kind');
+  const forceRefresh = params.get('refresh') === '1';
   const account = session.email;
   if (!source || !['shopify', 'ebay', 'etsy'].includes(source) || !kind || !['queue', 'catalog'].includes(kind))
     return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
   try {
-    const data =
-      kind === 'queue'
-        ? await (source === 'shopify'
+    const ttlMs = kind === 'catalog' ? 2 * 60 * 1000 : 30 * 1000;
+    const staleMs = kind === 'catalog' ? 10 * 60 * 1000 : 3 * 60 * 1000;
+    const data = await cachedSWR<Queue | Catalog>({
+      key: `ops:${account}:${kind}:${source}`,
+      ttlMs,
+      staleMs,
+      forceRefresh,
+      loader: (): Promise<Queue | Catalog> =>
+        kind === 'queue'
+          ? source === 'shopify'
             ? shopifyOrders()
             : source === 'etsy'
               ? etsyQueue(account)
-              : ebayQueue(account))
-        : await (source === 'shopify'
+              : ebayQueue(account)
+          : source === 'shopify'
             ? shopifyCatalog()
             : source === 'etsy'
               ? etsyCatalog(account)
-              : ebayCatalog(account));
+              : ebayCatalog(account),
+    });
     return NextResponse.json(data, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch (e) {
     console.warn('Store read failed', source, kind, e instanceof Error ? e.name : 'request');

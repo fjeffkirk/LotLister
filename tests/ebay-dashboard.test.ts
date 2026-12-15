@@ -188,6 +188,38 @@ describe('getDashboardData', () => {
     expect(fetchMock).not.toHaveBeenCalled();
     expect(tradingCall).not.toHaveBeenCalled();
   });
+  it('scopes order fetches to the requested window and defers player lookups when requested', async () => {
+    const fetchMock = vi.fn(async (url: string) => {
+      const s = String(url);
+      if (s.includes('sell/finances')) return jsonResponse(200, { transactions: [], total: 0 });
+      if (s.includes('orderfulfillmentstatus')) return jsonResponse(200, { orders: AWAITING_ORDERS, total: 2 });
+      return jsonResponse(200, { orders: [SOLD_ORDERS[0], SOLD_ORDERS[1]], total: 2 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const from = new Date(NOW - 6 * 60 * 60 * 1000);
+    const to = new Date(NOW);
+    const loadListings = vi.fn(async () => ({ count: 99, value: 500, watchers: 10, scheduled: 0 }));
+
+    const data = await getDashboardData(
+      'u1',
+      0,
+      { from, to, key: '1d' },
+      { deferPlayerLookups: true, loadListings }
+    );
+
+    expect(data.state).toBe('ok');
+    expect(loadListings).toHaveBeenCalledTimes(1);
+    expect(data.listings).toEqual({ status: 'ok', data: { count: 99, value: 500, watchers: 10, scheduled: 0 } });
+
+    const ordersCall = fetchMock.mock.calls.find(([url]) => String(url).includes('creationdate:'));
+    expect(ordersCall).toBeDefined();
+    expect(String(ordersCall![0])).not.toContain(iso(90));
+
+    if (data.sales.status !== 'ok') throw new Error('sales not ok');
+    expect(data.sales.data.pendingLookups).toBe(1);
+    expect(data.sales.data.focus?.summary.dailyProfit).toBeDefined();
+  });
 });
 
 describe('promoted listing ad cost', () => {

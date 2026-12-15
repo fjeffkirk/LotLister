@@ -11,11 +11,19 @@ interface UserContextType {
 
 const UserContext = createContext<UserContextType | undefined>(undefined);
 
-export function UserProvider({ children }: { children: ReactNode }) {
-  const [username, setUsername] = useState<string | null>(null);
-  const [isLoading, setIsLoading] = useState(true);
+export function UserProvider({
+  children,
+  initialUsername,
+}: {
+  children: ReactNode;
+  initialUsername?: string | null;
+}) {
+  const hasInitial = initialUsername !== undefined;
+  const [username, setUsername] = useState<string | null>(hasInitial ? initialUsername : null);
+  const [isLoading, setIsLoading] = useState(!hasInitial);
 
   useEffect(() => {
+    if (hasInitial) return;
     fetch('/api/auth/me')
       .then((res) => res.json())
       .then((data) => {
@@ -23,7 +31,7 @@ export function UserProvider({ children }: { children: ReactNode }) {
       })
       .catch(() => setUsername(null))
       .finally(() => setIsLoading(false));
-  }, []);
+  }, [hasInitial]);
 
   const signOut = useCallback(async () => {
     await fetch('/api/auth/logout', { method: 'POST' }).catch(() => undefined);

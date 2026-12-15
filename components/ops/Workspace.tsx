@@ -44,16 +44,38 @@ const groups = [
 ] as const;
 type Scope = 'all' | Channel;
 type Read<T> = { result?: T; failed?: boolean; at: number };
+const OPS_SNAP_PREFIX = 'lotlister.opsSnap.v1:';
+function readOpsSnap<T>(kind: string, key: string): Read<T> | null {
+  try {
+    const raw = window.sessionStorage.getItem(`${OPS_SNAP_PREFIX}${kind}:${key}`);
+    return raw ? (JSON.parse(raw) as Read<T>) : null;
+  } catch {
+    return null;
+  }
+}
+function writeOpsSnap<T>(kind: string, key: string, value: Read<T>) {
+  try {
+    window.sessionStorage.setItem(`${OPS_SNAP_PREFIX}${kind}:${key}`, JSON.stringify(value));
+  } catch {
+    // Ignore quota/storage errors.
+  }
+}
 function useSources<T extends Queue | Catalog>(kind: 'queue' | 'catalog', keys: string, cycle: number) {
   const [state, setState] = useState<Record<string, Read<T>>>({});
   const seen = useRef<Record<string, number>>({});
   useEffect(() => {
     if (!keys) return;
     const controller = new AbortController();
+    const force = cycle > 0 ? '&refresh=1' : '';
     for (const key of keys.split(',')) {
       if (seen.current[key] === cycle) continue;
-      setState((s) => ({ ...s, [key]: { at: 0 } }));
-      fetch('/api/operations?kind=' + kind + '&source=' + key, { cache: 'no-store', signal: controller.signal })
+      const snap = cycle === 0 ? readOpsSnap<T>(kind, key) : null;
+      if (snap?.result) {
+        setState((s) => (s[key]?.result ? s : { ...s, [key]: snap }));
+      } else {
+        setState((s) => (s[key]?.result ? s : { ...s, [key]: { at: 0 } }));
+      }
+      fetch('/api/operations?kind=' + kind + '&source=' + key + force, { cache: 'no-store', signal: controller.signal })
         .then(async (r) => {
           if (!r.ok) throw new Error();
           return r.json();
@@ -61,11 +83,15 @@ function useSources<T extends Queue | Catalog>(kind: 'queue' | 'catalog', keys: 
         .then((result) => {
           if (!controller.signal.aborted) {
             seen.current[key] = cycle;
-            setState((s) => ({ ...s, [key]: { result, at: Date.now() } }));
+            const entry: Read<T> = { result, at: Date.now() };
+            writeOpsSnap(kind, key, entry);
+            setState((s) => ({ ...s, [key]: entry }));
           }
         })
         .catch(() => {
-          if (!controller.signal.aborted) setState((s) => ({ ...s, [key]: { failed: true, at: Date.now() } }));
+          if (!controller.signal.aborted) {
+            setState((s) => (s[key]?.result ? s : { ...s, [key]: { failed: true, at: Date.now() } }));
+          }
         });
     }
     return () => controller.abort();

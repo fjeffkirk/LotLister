@@ -99,13 +99,40 @@ export async function GET(): Promise<NextResponse<ApiResponse<LotWithCount[]>>> 
         },
         cardItems: {
           orderBy: { sortOrder: 'asc' },
-          include: { images: { orderBy: { sortOrder: 'asc' }, take: 1 } },
+          select: {
+            ebayItemId: true,
+            salePrice: true,
+            title: true,
+            category: true,
+            year: true,
+            brand: true,
+            setName: true,
+            cardNumber: true,
+            name: true,
+            subsetParallel: true,
+            conditionType: true,
+            grader: true,
+            grade: true,
+            condition: true,
+            description: true,
+            psaImport: true,
+            certNo: true,
+            needsReview: true,
+            images: {
+              orderBy: { sortOrder: 'asc' },
+              take: 1,
+              select: { thumbPath: true, originalPath: true },
+            },
+          },
         },
       },
       orderBy: { createdAt: 'desc' },
     });
 
-    const data = lots.map(({ cardItems, ...lot }) => ({ ...lot, summary: summarizeCards(cardItems) }));
+    const data = lots.map(({ cardItems, ...lot }) => ({
+      ...lot,
+      summary: summarizeCards(cardItems as unknown as CardItemWithImages[]),
+    }));
     return NextResponse.json({ success: true, data });
   } catch (error) {
     console.error('Failed to fetch lots:', error);

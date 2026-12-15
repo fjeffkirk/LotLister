@@ -1412,7 +1412,7 @@
 }
 .ll .kpis {
   display: grid;
-  grid-template-columns: 1.17fr 0.84fr 1.04fr;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 0 20px;
   border-bottom: 1px solid var(--edge);
   gap: 14px;
@@ -1458,6 +1458,7 @@
   color: var(--mint);
   font-weight: 530;
 }
+.ll .kpis b.negative,
 .ll .kpis small.negative {
   color: var(--red);
 }
@@ -2143,9 +2144,9 @@
     font-size: 0.79rem;
   }
   .ll .kpis {
-    gap: 4px;
-    padding-inline: 9px;
-    grid-template-columns: 1.25fr 0.75fr 1fr;
+    gap: 6px;
+    padding-inline: 10px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .ll .kpis button {
     padding: 14px 2px;
@@ -2762,9 +2763,9 @@ body:has(.ll.menuHold) {
     overflow-wrap: anywhere;
   }
   .ll .kpis {
-    grid-template-columns: 1.32fr 0.82fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     padding-inline: 12px;
-    gap: 4px;
+    gap: 6px;
   }
   .ll .kpis span {
     font-size: 0.8rem;

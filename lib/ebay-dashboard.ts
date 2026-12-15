@@ -109,7 +109,13 @@ export function sumPromotedAdFees(transactions: FinanceTransaction[]): number {
 
 function applyAdFees(summary: SalesSummary, adFees: number | null) {
   summary.adFees = adFees;
-  if (adFees != null) summary.net = round2(summary.net - adFees);
+  if (adFees != null) {
+    summary.net = round2(summary.net - adFees);
+    if (summary.dailyProfit && summary.dailyProfit.length > 0 && adFees !== 0) {
+      const perDay = adFees / summary.dailyProfit.length;
+      summary.dailyProfit = summary.dailyProfit.map((v) => round2(v - perDay));
+    }
+  }
 }
 
 function errorMessage(error: unknown, fallback: string): string {
@@ -336,12 +342,65 @@ function normalizePlayer(name: string | null | undefined): string | null {
   return cleaned && cleaned.toLowerCase() !== 'n/a' ? cleaned : null;
 }
 
+const BACKGROUND_PLAYER_LOOKUPS = 30;
+const activePlayerBackfills = new Set<string>();
+
+async function fetchMissingPlayers(
+  itemIds: string[],
+  creds: EbayCredentials,
+  accessToken: string,
+  players?: Map<string, string | null>
+): Promise<void> {
+  if (itemIds.length === 0) return;
+  await mapLimit(itemIds, PLAYER_LOOKUP_CONCURRENCY, async (itemId) => {
+    try {
+      const { text } = await tradingCall(
+        creds,
+        accessToken,
+        'GetItem',
+        `<?xml version="1.0" encoding="utf-8"?>
+<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <ItemID>${itemId.replace(/\D/g, '')}</ItemID>
+  <IncludeItemSpecifics>true</IncludeItemSpecifics>
+</GetItemRequest>`
+      );
+      if (!text.includes('<Ack>')) return;
+      const player = tradingOk(text) ? normalizePlayer(playerFromItemSpecifics(text)) : null;
+      players?.set(itemId, player);
+      await prisma.ebayItemPlayer.upsert({
+        where: { itemId },
+        create: { itemId, player },
+        update: { player, fetchedAt: new Date() },
+      });
+    } catch {
+      // Network hiccup: leave it for the next load.
+    }
+  });
+}
+
+function schedulePlayerBackfill(
+  userEmail: string,
+  missing: string[],
+  creds: EbayCredentials,
+  accessToken: string
+): void {
+  if (missing.length === 0 || activePlayerBackfills.has(userEmail)) return;
+  activePlayerBackfills.add(userEmail);
+  const batch = missing.slice(0, BACKGROUND_PLAYER_LOOKUPS);
+  void fetchMissingPlayers(batch, creds, accessToken)
+    .catch(() => undefined)
+    .finally(() => {
+      activePlayerBackfills.delete(userEmail);
+    });
+}
+
 /** Map eBay item id -> player, from the user's own cards first, then the lookup cache, then GetItem. */
 async function resolvePlayers(
   userEmail: string,
   itemIds: string[],
   creds: EbayCredentials,
-  accessToken: string
+  accessToken: string,
+  deferRemoteLookups = false
 ): Promise<{ players: Map<string, string | null>; pending: number }> {
   const players = new Map<string, string | null>();
   const unique = [...new Set(itemIds)];
@@ -363,32 +422,13 @@ async function resolvePlayers(
   }
 
   const missing = unique.filter((id) => !players.has(id));
-  const batch = missing.slice(0, PLAYER_LOOKUPS_PER_LOAD);
+  if (deferRemoteLookups) {
+    schedulePlayerBackfill(userEmail, missing, creds, accessToken);
+    return { players, pending: missing.length };
+  }
 
-  await mapLimit(batch, PLAYER_LOOKUP_CONCURRENCY, async (itemId) => {
-    try {
-      const { text } = await tradingCall(
-        creds,
-        accessToken,
-        'GetItem',
-        `<?xml version="1.0" encoding="utf-8"?>
-<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <ItemID>${itemId.replace(/\D/g, '')}</ItemID>
-  <IncludeItemSpecifics>true</IncludeItemSpecifics>
-</GetItemRequest>`
-      );
-      if (!text.includes('<Ack>')) return;
-      const player = tradingOk(text) ? normalizePlayer(playerFromItemSpecifics(text)) : null;
-      players.set(itemId, player);
-      await prisma.ebayItemPlayer.upsert({
-        where: { itemId },
-        create: { itemId, player },
-        update: { player, fetchedAt: new Date() },
-      });
-    } catch {
-      // Network hiccup: leave it for the next load.
-    }
-  });
+  const batch = missing.slice(0, PLAYER_LOOKUPS_PER_LOAD);
+  await fetchMissingPlayers(batch, creds, accessToken, players);
 
   return { players, pending: unique.filter((id) => !players.has(id)).length };
 }
@@ -493,7 +533,7 @@ function buildWindowStats(
   const start = nyDay(fromMs);
   const days = Math.max(1, nyDay(toMs) - start + 1);
   const daily = new Array<number>(days).fill(0);
-  const dailyOrders = daily.slice(), dailyUnits = daily.slice();
+  const dailyOrders = daily.slice(), dailyUnits = daily.slice(), dailyProfit = daily.slice();
   let gross = 0;
   let fees = 0;
   let refunds = 0;
@@ -508,9 +548,11 @@ function buildWindowStats(
     if (!Number.isFinite(created) || created < fromMs || created > toMs) continue;
 
     const orderGrossValue = orderGross(order);
+    const orderFee = amount(order.totalMarketplaceFee);
+    const orderRefund = orderRefunds(order);
     gross += orderGrossValue;
-    fees += amount(order.totalMarketplaceFee);
-    refunds += orderRefunds(order);
+    fees += orderFee;
+    refunds += orderRefund;
     orderCount += 1;
 
     const bucket = Math.min(nyDay(created) - start, daily.length - 1);
@@ -518,6 +560,7 @@ function buildWindowStats(
       daily[bucket] += orderGrossValue;
       dailyOrders[bucket]++;
       dailyUnits[bucket] += (order.lineItems||[]).reduce((sum,line)=>sum+(line.quantity??1),0);
+      dailyProfit[bucket] += orderGrossValue - orderFee - orderRefund;
     }
 
     for (const line of order.lineItems ?? []) {
@@ -553,7 +596,7 @@ function buildWindowStats(
       orders: orderCount,
       units,
       avgItemPrice: units > 0 ? round2(itemRevenue / units) : 0,
-      daily: daily.map(round2), dailyOrders, dailyUnits,
+      daily: daily.map(round2), dailyOrders, dailyUnits, dailyProfit: dailyProfit.map(round2),
     },
     players: topPlayers,
     unidentifiedUnits,
@@ -589,42 +632,66 @@ async function fetchPromotedAdFees(accessToken: string, from: Date, to: Date): P
   return sumPromotedAdFees(transactions);
 }
 
+export interface EbayDashboardOptions {
+  /** Return cached player mappings immediately and look up missing items in the background. */
+  deferPlayerLookups?: boolean;
+  /** Optional cache wrapper around the expensive GetMyeBaySelling active-listings crawl. */
+  loadListings?: (loader: () => Promise<ListingsData>) => Promise<ListingsData>;
+}
+
 async function fetchSales(
   userEmail: string,
   creds: EbayCredentials,
   accessToken: string,
   now: number,
   tzOffsetMinutes: number,
-  window?: { from: Date; to: Date; key?: DateRangeKey | null }
+  window?: { from: Date; to: Date; key?: DateRangeKey | null },
+  options?: EbayDashboardOptions
 ): Promise<SalesData> {
   const longest = Math.max(...DASHBOARD_RANGES);
   const comparison = window ? getComparisonDates(window.key ?? null, window.from, window.to) : null;
-  const sinceMs = Math.min(now - longest * DAY_MS, window?.from.getTime() ?? now, comparison?.prevFrom.getTime() ?? now);
+  const sinceMs = window
+    ? Math.min(window.from.getTime(), comparison?.prevFrom.getTime() ?? window.from.getTime())
+    : now - longest * DAY_MS;
   const since = new Date(sinceMs).toISOString();
-  const orders = (await fetchOrders(accessToken, `creationdate:%5B${since}..%5D`)).filter(isCountableSale);
+
+  const [rawOrders, currentAds, priorAds] = await Promise.all([
+    fetchOrders(accessToken, `creationdate:%5B${since}..%5D`),
+    window ? fetchPromotedAdFees(accessToken, window.from, window.to) : Promise.resolve(null),
+    window && comparison ? fetchPromotedAdFees(accessToken, comparison.prevFrom, comparison.prevTo) : Promise.resolve(0),
+  ]);
+  const orders = rawOrders.filter(isCountableSale);
 
   const itemIds = orders.flatMap((order) =>
     (order.lineItems ?? []).map((line) => line.legacyItemId).filter((id): id is string => Boolean(id))
   );
-  const { players, pending } = await resolvePlayers(userEmail, itemIds, creds, accessToken);
+  const { players, pending } = await resolvePlayers(
+    userEmail,
+    itemIds,
+    creds,
+    accessToken,
+    Boolean(options?.deferPlayerLookups)
+  );
 
-  const ranges = Object.fromEntries(
-    DASHBOARD_RANGES.map((days) => [String(days), buildRangeStats(orders, days, now, tzOffsetMinutes, players)])
-  ) as SalesData['ranges'];
+  const focus = window ? buildWindowStats(orders, window.from, window.to, players) : null;
+  const ranges = focus
+    ? ({ '7': focus, '30': focus, '90': focus } as SalesData['ranges'])
+    : (Object.fromEntries(
+        DASHBOARD_RANGES.map((days) => [String(days), buildRangeStats(orders, days, now, tzOffsetMinutes, players)])
+      ) as SalesData['ranges']);
 
-  const focus = window ? buildWindowStats(orders, window.from, window.to, players) : ranges['30'];
+  const selectedFocus = focus ?? ranges['30'];
   const priorStats = comparison ? buildWindowStats(orders, comparison.prevFrom, comparison.prevTo, players) : null;
   if (window) {
-    const [currentAds, priorAds] = await Promise.all([
-      fetchPromotedAdFees(accessToken, window.from, window.to),
-      comparison ? fetchPromotedAdFees(accessToken, comparison.prevFrom, comparison.prevTo) : Promise.resolve(0),
-    ]);
-    applyAdFees(focus.summary, currentAds);
+    applyAdFees(selectedFocus.summary, currentAds);
     if (priorStats && priorAds != null) applyAdFees(priorStats.summary, priorAds);
   }
   const prior = priorStats
     ? {
-        daily: priorStats.summary.daily, dailyOrders: priorStats.summary.dailyOrders, dailyUnits: priorStats.summary.dailyUnits,
+        daily: priorStats.summary.daily,
+        dailyOrders: priorStats.summary.dailyOrders,
+        dailyUnits: priorStats.summary.dailyUnits,
+        dailyProfit: priorStats.summary.dailyProfit,
         gross: priorStats.summary.gross,
         net: priorStats.summary.net,
         orders: priorStats.summary.orders,
@@ -647,7 +714,7 @@ async function fetchSales(
     )
     .slice(0, RECENT_SALES);
 
-  return { ranges, focus, prior, recent, pendingLookups: pending };
+  return { ranges, focus: selectedFocus, prior, recent, pendingLookups: pending };
 }
 
 async function fetchShipping(accessToken: string, now: number): Promise<ShippingData> {
@@ -682,7 +749,8 @@ async function fetchShipping(accessToken: string, now: number): Promise<Shipping
 export async function getDashboardData(
   userEmail: string,
   tzOffsetMinutes: number,
-  window?: { from: Date; to: Date; key?: DateRangeKey | null }
+  window?: { from: Date; to: Date; key?: DateRangeKey | null },
+  options?: EbayDashboardOptions
 ): Promise<DashboardData> {
   const now = Date.now();
   const empty = { status: 'error', message: '' } as const;
@@ -703,10 +771,11 @@ export async function getDashboardData(
     return { ...base, state: 'ok', account, sales: reconnect, shipping: reconnect, listings: reconnect };
   }
 
+  const runListings = () => fetchListings(creds, accessToken);
   const [sales, shipping, listings] = await Promise.allSettled([
-    fetchSales(userEmail, creds, accessToken, now, tzOffsetMinutes, window),
+    fetchSales(userEmail, creds, accessToken, now, tzOffsetMinutes, window, options),
     fetchShipping(accessToken, now),
-    fetchListings(creds, accessToken),
+    options?.loadListings ? options.loadListings(runListings) : runListings(),
   ]);
 
   return {

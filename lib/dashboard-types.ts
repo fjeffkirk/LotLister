@@ -22,6 +22,7 @@ export interface SalesSummary {
   daily: number[];
   dailyOrders?: number[];
   dailyUnits?: number[];
+  dailyProfit?: number[];
 }
 
 export interface PlayerStat {
@@ -50,7 +51,7 @@ export interface SalesData {
   /** Stats for the range currently selected on the dashboard, including Today, Yesterday, and custom. */
   focus?: RangeStats;
   /** The matching stretch immediately before `focus`, used for the percent change. */
-  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; gross: number; net: number; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; gross: number; net: number; orders: number; units: number };
   recent: RecentSale[];
   /** Sold listings whose player name has not been looked up yet (picked up on a later load). */
   pendingLookups: number;
@@ -93,8 +94,9 @@ export interface ShopifyRangeStats {
   daily: number[];
   dailyOrders?: number[];
   dailyUnits?: number[];
+  dailyProfit?: number[];
   /** The matching stretch immediately before this range. */
-  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; revenue: number; net: number; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; revenue: number; net: number; orders: number; units: number };
   change: {
     revenue: PeriodChange;
     net: PeriodChange;
@@ -170,7 +172,8 @@ export interface EtsyData {
   daily: number[];
   dailyOrders?: number[];
   dailyUnits?: number[];
-  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; shipping?: number; revenue: number; profit: number | null; orders: number; units: number };
+  dailyProfit?: number[];
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; shipping?: number; revenue: number; profit: number | null; orders: number; units: number };
   recent: EtsyRecentSale[];
 }
 
