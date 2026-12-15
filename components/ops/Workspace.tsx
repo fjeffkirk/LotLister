@@ -43,7 +43,7 @@ const groups = [
   ],
 ] as const;
 type Scope = 'all' | Channel;
-type Read<T> = { result?: T; failed?: boolean; at: number };
+type Read<T> = { result?: T; failed?: boolean; refreshing?: boolean; at: number };
 const OPS_SNAP_PREFIX = 'lotlister.opsSnap.v1:';
 function readOpsSnap<T>(kind: string, key: string): Read<T> | null {
   try {
@@ -70,11 +70,13 @@ function useSources<T extends Queue | Catalog>(kind: 'queue' | 'catalog', keys: 
     for (const key of keys.split(',')) {
       if (seen.current[key] === cycle) continue;
       const snap = cycle === 0 ? readOpsSnap<T>(kind, key) : null;
-      if (snap?.result) {
-        setState((s) => (s[key]?.result ? s : { ...s, [key]: snap }));
-      } else {
-        setState((s) => (s[key]?.result ? s : { ...s, [key]: { at: 0 } }));
-      }
+      setState((s) => {
+        const existing = s[key]?.result ? s[key] : snap?.result ? snap : null;
+        return {
+          ...s,
+          [key]: existing ? { ...existing, refreshing: true } : { at: 0, refreshing: true },
+        };
+      });
       fetch('/api/operations?kind=' + kind + '&source=' + key + force, { cache: 'no-store', signal: controller.signal })
         .then(async (r) => {
           if (!r.ok) throw new Error();
@@ -83,14 +85,18 @@ function useSources<T extends Queue | Catalog>(kind: 'queue' | 'catalog', keys: 
         .then((result) => {
           if (!controller.signal.aborted) {
             seen.current[key] = cycle;
-            const entry: Read<T> = { result, at: Date.now() };
+            const entry: Read<T> = { result, refreshing: false, at: Date.now() };
             writeOpsSnap(kind, key, entry);
             setState((s) => ({ ...s, [key]: entry }));
           }
         })
         .catch(() => {
           if (!controller.signal.aborted) {
-            setState((s) => (s[key]?.result ? s : { ...s, [key]: { failed: true, at: Date.now() } }));
+            setState((s) =>
+              s[key]?.result
+                ? { ...s, [key]: { ...s[key], refreshing: false } }
+                : { ...s, [key]: { failed: true, refreshing: false, at: Date.now() } },
+            );
           }
         });
     }
@@ -155,7 +161,7 @@ function useStateForStore() {
       ? [channels[s] + ' unavailable. Check the connection in Settings or refresh.']
       : (feed[s]?.result?.warnings || []).map((msg) => channels[s] + ' · ' + msg),
   );
-  const loading = selected.filter((s) => !feed[s]?.at);
+  const loading = selected.filter((s) => !feed[s]?.at || feed[s]?.refreshing);
   const available = selected.filter((s) => feed[s]?.result);
   const timestamps = available.map((s) => feed[s].at);
   const at = timestamps.length ? Math.min(...timestamps) : 0;
@@ -315,7 +321,7 @@ function Shell({ children }: { children: ReactNode }) {
               <div className="righttop">
                 {(store.queuePage || path.startsWith('/ops/')) && (
                   <button
-                    className="sync"
+                    className={'sync' + (store.loading.length ? ' is-spinning' : '')}
                     onClick={store.refresh}
                     title="Refresh store data"
                     aria-label="Refresh store data"

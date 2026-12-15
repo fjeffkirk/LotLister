@@ -131,11 +131,13 @@ function Trend({
   prior,
   start,
   metric,
+  pulsing = false,
 }: {
   current: number[];
   prior: number[];
   start: string;
   metric: number;
+  pulsing?: boolean;
 }) {
   const [hover, highlight] = useState<number | null>(null);
   const asMoney = isMoneyMetric(metric);
@@ -158,7 +160,7 @@ function Trend({
     Math.round(((current.length - 1) * i) / Math.max(1, Math.min(6, current.length - 1))),
   );
   return (
-    <div className="plot">
+    <div className={'plot' + (pulsing ? ' is-pulsing' : '')}>
       <svg
         viewBox="0 0 646 227"
         role="img"
@@ -381,6 +383,9 @@ export default function Home() {
   const now = totals('now'),
     prior = totals('prior');
   const estAdSpend = included.reduce((n, s) => n + (byStore[s]!.now.adSpend || 0), 0);
+  const isSyncing = pendingStores.length > 0;
+  const pendingNames = pendingStores.map((s) => channels[s]).join(', ');
+  const opsSyncing = loading.length > 0;
   const canShow = !!data && !!included.length;
   const loaded = available.length > 0;
   const production = rows.filter((r) => !r.issue && r.family !== 'Pick & pack');
@@ -441,7 +446,8 @@ export default function Home() {
           </div>
         )}
         <div className="panes">
-          <section className="panel perf">
+          <section className="panel perf" aria-busy={isSyncing}>
+            {isSyncing && <div className="loadbar" aria-hidden="true" />}
             <div className="kpis">
               {metrics.map((name, i) => {
                 const delta =
@@ -458,6 +464,7 @@ export default function Home() {
                       ? `Est. ads ${money(estAdSpend)}`
                       : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}% · ads ${money(estAdSpend)}`
                     : null;
+                const pulseCls = isSyncing ? ' is-pulsing' : '';
                 return (
                   <button
                     key={name}
@@ -466,37 +473,68 @@ export default function Home() {
                     onClick={() => setMetric(i)}
                   >
                     <span>{name}</span>
-                    <b className={i === 3 && canShow && now.sums[3] < 0 ? 'negative' : ''}>
-                      {canShow ? metricValue(i, now.sums[i]) : '—'}
-                    </b>
-                    <small className={delta != null && delta < 0 ? 'negative' : ''}>
-                      {!canShow
-                        ? ''
-                        : profitSub != null
-                          ? profitSub
-                          : delta == null
-                            ? 'No prior sales'
-                            : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
-                    </small>
+                    {!canShow && isSyncing ? (
+                      <>
+                        <span className="skel skel-lg" aria-hidden="true" />
+                        <span className="skel skel-sm" aria-hidden="true" />
+                      </>
+                    ) : (
+                      <>
+                        <b className={(i === 3 && canShow && now.sums[3] < 0 ? 'negative' : '') + pulseCls}>
+                          {canShow ? metricValue(i, now.sums[i]) : '—'}
+                        </b>
+                        <small className={(delta != null && delta < 0 ? 'negative' : '') + pulseCls}>
+                          {!canShow
+                            ? ''
+                            : profitSub != null
+                              ? profitSub
+                              : delta == null
+                                ? 'No prior sales'
+                                : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
+                        </small>
+                      </>
+                    )}
                   </button>
                 );
               })}
             </div>
             {canShow ? (
-              <Trend metric={metric} current={now.series} prior={prior.series} start={start} />
+              <Trend metric={metric} current={now.series} prior={prior.series} start={start} pulsing={isSyncing} />
+            ) : isSyncing && valid ? (
+              <div className="plotskel" aria-live="polite">
+                <div className="plotskel-bars" aria-hidden="true">
+                  {[38, 62, 48, 78, 56, 86, 68].map((h, i) => (
+                    <span key={i} style={{ height: h + '%', animationDelay: i * 90 + 'ms' }} />
+                  ))}
+                </div>
+                <div className="plotskel-note">
+                  <span className="syncpill">
+                    <i />
+                    Loading {pendingNames}…
+                  </span>
+                </div>
+              </div>
             ) : (
               <div className="empty">
                 {!valid
                   ? 'Check dates'
-                  : error || (data && pendingStores.length === 0)
+                  : error || (data && !isSyncing)
                     ? 'Sales unavailable. Refresh to retry.'
                     : 'Loading sales…'}
               </div>
             )}
             <div className="plotfoot">
-              <div className="chartkey">
-                <span>{valid ? dateLabel(start) + (days > 1 ? ' to ' + dateLabel(end) : '') : ''}</span>
-                <span>Previous period</span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                <div className="chartkey">
+                  <span>{valid ? dateLabel(start) + (days > 1 ? ' to ' + dateLabel(end) : '') : ''}</span>
+                  <span>Previous period</span>
+                </div>
+                {isSyncing && canShow && (
+                  <span className="syncpill" aria-live="polite">
+                    <i />
+                    Syncing {pendingNames}…
+                  </span>
+                )}
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
                 <Link className="linker" href="/ads">
@@ -508,12 +546,20 @@ export default function Home() {
               </div>
             </div>
           </section>
-          <section className="panel workcard">
+          <section className="panel workcard" aria-busy={opsSyncing}>
             <div className="ph">
               <h2>Needs attention</h2>
-              <Link className="linker" href="/ops/orders">
-                All orders →
-              </Link>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {opsSyncing && (
+                  <span className="syncpill">
+                    <i />
+                    Syncing…
+                  </span>
+                )}
+                <Link className="linker" href="/ops/orders">
+                  All orders →
+                </Link>
+              </div>
             </div>
             <div className="watch">
               {attention.slice(0, 4).map(([label, icon, color, n]) => (
@@ -522,7 +568,13 @@ export default function Home() {
                     <Icon name={icon} />
                   </i>
                   <span>{label === 'Review' ? 'Orders to review' : label === 'Rush' ? 'Rush orders' : label}</span>
-                  <b>{loaded ? n : '—'}</b>
+                  {loaded ? (
+                    <b className={opsSyncing ? 'is-pulsing' : ''}>{n}</b>
+                  ) : opsSyncing ? (
+                    <span className="skel skel-num" aria-hidden="true" />
+                  ) : (
+                    <b>—</b>
+                  )}
                   <Icon name="detail" />
                 </Link>
               ))}
@@ -532,7 +584,15 @@ export default function Home() {
                     <Icon name="inventory" />
                   </i>
                   <span>Low stock · Shopify</span>
-                  <b>{stock?.filter((r) => !onDemand(r.title)).length ?? '—'}</b>
+                  {stock ? (
+                    <b className={c.shopify?.refreshing ? 'is-pulsing' : ''}>
+                      {stock.filter((r) => !onDemand(r.title)).length}
+                    </b>
+                  ) : c.shopify?.refreshing ? (
+                    <span className="skel skel-num" aria-hidden="true" />
+                  ) : (
+                    <b>—</b>
+                  )}
                   <Icon name="detail" />
                 </Link>
               ) : (
@@ -541,7 +601,13 @@ export default function Home() {
                     <Icon name="box" />
                   </i>
                   <span>Ready to pack</span>
-                  <b>{loaded ? attention[4][3] : '—'}</b>
+                  {loaded ? (
+                    <b className={opsSyncing ? 'is-pulsing' : ''}>{attention[4][3]}</b>
+                  ) : opsSyncing ? (
+                    <span className="skel skel-num" aria-hidden="true" />
+                  ) : (
+                    <b>—</b>
+                  )}
                   <Icon name="detail" />
                 </Link>
               )}
@@ -573,14 +639,22 @@ export default function Home() {
                 ))}
             </div>
           </section>
-          <section className="panel productpane">
+          <section className="panel productpane" aria-busy={opsSyncing}>
             <div className="ph">
               <h2>Production queue</h2>
-              <Link className="linker" href="/ops/production">
-                View all →
-              </Link>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                {opsSyncing && (
+                  <span className="syncpill">
+                    <i />
+                    Syncing…
+                  </span>
+                )}
+                <Link className="linker" href="/ops/production">
+                  View all →
+                </Link>
+              </div>
             </div>
-            <div className="prodsummary">
+            <div className={'prodsummary' + (opsSyncing && loaded ? ' is-pulsing' : '')}>
               {loaded && (
                 <>
                   <span>
@@ -614,7 +688,7 @@ export default function Home() {
             </div>
             {top.map((rs) => (
               <Link
-                className="miniprod"
+                className={'miniprod' + (opsSyncing ? ' is-pulsing' : '')}
                 key={rs[0].product}
                 href={'/ops/production?q=' + encodeURIComponent(rs[0].name + ' ' + rs[0].variant)}
               >
@@ -632,22 +706,45 @@ export default function Home() {
               </Link>
             ))}
             {!top.length && (
-              <div className="empty">
-                {loading.length
-                  ? 'Checking open orders…'
-                  : loaded
-                    ? 'No additional prints to start.'
-                    : 'Orders unavailable.'}
-              </div>
+              opsSyncing && !loaded ? (
+                <div aria-hidden="true">
+                  {[0, 1, 2].map((i) => (
+                    <div key={i} className="miniprod">
+                      <div className="tiny">
+                        <span className="skel" style={{ width: 39, height: 39, borderRadius: 8 }} />
+                        <div style={{ flex: 1 }}>
+                          <span className="skel" style={{ width: '62%', height: 14, display: 'block', marginBottom: 6 }} />
+                          <span className="skel" style={{ width: '38%', height: 11, display: 'block' }} />
+                        </div>
+                      </div>
+                      <span className="skel skel-num" />
+                      <span className="skel skel-num" />
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <div className="empty">
+                  {opsSyncing
+                    ? 'Checking open orders…'
+                    : loaded
+                      ? 'No additional prints to start.'
+                      : 'Orders unavailable.'}
+                </div>
+              )
             )}
           </section>
-          <section className="panel">
+          <section className="panel" aria-busy={isSyncing}>
             <div className="ph">
               <h2>Sales by store</h2>
               {scope !== 'all' ? (
                 <button className="linker" onClick={() => setScope('all')}>
                   Show all
                 </button>
+              ) : isSyncing ? (
+                <span className="syncpill">
+                  <i />
+                  Syncing…
+                </span>
               ) : (
                 <small>{periods[range]}</small>
               )}
@@ -655,6 +752,7 @@ export default function Home() {
             <div className="storebars">
               {sources.map((id) => {
                 const s = byStore[id]?.now;
+                const storePending = pendingStores.includes(id);
                 return (
                   <button
                     className="shoprow"
@@ -664,10 +762,19 @@ export default function Home() {
                   >
                     <div className="rline">
                       <StoreName id={id} />
-                      <span>{s ? s.orders + ' orders' : ''}</span>
-                      <b>{s ? money(s.revenue) : '—'}</b>
+                      {!s && storePending ? (
+                        <>
+                          <span className="skel skel-sub" aria-hidden="true" />
+                          <span className="skel skel-val" aria-hidden="true" />
+                        </>
+                      ) : (
+                        <>
+                          <span className={storePending ? 'is-pulsing' : ''}>{s ? s.orders + ' orders' : ''}</span>
+                          <b className={storePending ? 'is-pulsing' : ''}>{s ? money(s.revenue) : '—'}</b>
+                        </>
+                      )}
                     </div>
-                    <div className="railbar">
+                    <div className={'railbar' + (!s && storePending ? ' is-loading' : storePending ? ' is-pulsing' : '')}>
                       <i
                         style={{
                           background: tints[id],

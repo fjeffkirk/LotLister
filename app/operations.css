@@ -2893,3 +2893,167 @@ body:has(.ll.menuHold) {
     border: 1pt solid #222;
   }
 }
+
+/* Loading pulse & shimmer states for progressive dashboard updates */
+@keyframes ll-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.36;
+  }
+}
+
+@keyframes ll-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+@keyframes ll-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.ll .perf {
+  position: relative;
+  overflow: hidden;
+}
+
+.ll .loadbar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 2px;
+  background: linear-gradient(90deg, transparent 0%, #5b8aff 35%, #9bbaff 50%, #5b8aff 65%, transparent 100%);
+  background-size: 200% 100%;
+  animation: ll-shimmer 1.4s linear infinite;
+  z-index: 2;
+}
+
+.ll .is-pulsing {
+  animation: ll-pulse 1.3s ease-in-out infinite;
+}
+
+.ll .skel {
+  display: inline-block;
+  border-radius: 6px;
+  background: linear-gradient(90deg, #222a38 25%, #2e384b 50%, #222a38 75%);
+  background-size: 200% 100%;
+  animation: ll-shimmer 1.5s ease-in-out infinite;
+}
+
+.ll .skel-lg {
+  height: 1.85rem;
+  width: 78%;
+  max-width: 116px;
+  margin: 4px 0 3px;
+}
+
+.ll .skel-sm {
+  height: 0.85rem;
+  width: 58%;
+  max-width: 82px;
+}
+
+.ll .skel-val {
+  height: 1rem;
+  width: 68px;
+  vertical-align: middle;
+}
+
+.ll .skel-sub {
+  height: 0.82rem;
+  width: 54px;
+  margin-left: auto;
+  vertical-align: middle;
+}
+
+.ll .skel-num {
+  height: 1.05rem;
+  width: 28px;
+  margin-left: auto;
+}
+
+.ll .railbar.is-loading i {
+  width: 100% !important;
+  background: linear-gradient(90deg, #2b3241 25%, #3c4a64 50%, #2b3241 75%) !important;
+  background-size: 200% 100%;
+  animation: ll-shimmer 1.4s ease-in-out infinite;
+}
+
+.ll .syncpill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.77rem;
+  font-weight: 500;
+  color: #9bbaff;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: #5b8aff18;
+  border: 1px solid #5b8aff33;
+  white-space: nowrap;
+}
+
+.ll .syncpill i {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #74a3ff;
+  animation: ll-pulse 1.1s ease-in-out infinite;
+}
+
+.ll .plotskel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 16px;
+  padding: 24px 26px;
+  min-height: 210px;
+}
+
+.ll .plotskel-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  height: 120px;
+  padding-top: 8px;
+}
+
+.ll .plotskel-bars span {
+  flex: 1;
+  border-radius: 6px 6px 3px 3px;
+  background: linear-gradient(180deg, #3a4f78 0%, #222a38 100%);
+  animation: ll-pulse 1.3s ease-in-out infinite;
+}
+
+.ll .plotskel-note {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ll .sync.is-spinning svg {
+  animation: ll-spin 0.9s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ll .loadbar,
+  .ll .is-pulsing,
+  .ll .skel,
+  .ll .railbar.is-loading i,
+  .ll .syncpill i,
+  .ll .plotskel-bars span,
+  .ll .sync.is-spinning svg {
+    animation: none;
+  }
+}
