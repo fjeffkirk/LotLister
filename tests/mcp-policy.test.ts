@@ -42,6 +42,8 @@ describe('LotLister MCP policy', () => {
     expect(names).not.toContain('etsy_listing_variants_update');
     expect(names).not.toContain('etsy_listing_images_update');
     expect(names).not.toContain('ebay_prices_apply');
+    expect(names).toContain('ebay_best_offer_preview');
+    expect(names).not.toContain('ebay_best_offer_apply');
     expect(names).not.toContain('youtube_upload_video');
     expect(names).not.toContain('youtube_video_publish');
     expect(names).not.toContain('tiktok_campaign_create');
