@@ -168,6 +168,8 @@ model EbayConnection {
   ebayUsername    String?
   updatedAt       DateTime @updatedAt
 
+  bestOfferPreviewLines EbayBestOfferPreviewLine[]
+
   @@index([ebayUserId])
   @@index([ebayUsername])
 }
@@ -845,4 +847,27 @@ model YoutubeMeter {
   category String
   calls Int
   @@id([day,category])
+}
+
+model EbayBestOfferPreviewLine {
+  id          String   @id @default(cuid())
+  previewId   String
+  userEmail   String
+  itemId      String
+  title       String
+  before      Json
+  action      String
+  minimum     Int?
+  underCents  Int
+  status      String   @default("pending")
+  reason      String?
+  expiresAt   DateTime
+  updatedAt   DateTime @updatedAt
+  createdAt   DateTime @default(now())
+
+  connection  EbayConnection @relation(fields: [userEmail], references: [userEmail], onDelete: Cascade)
+
+  @@unique([previewId, itemId])
+  @@index([previewId, userEmail, status])
+  @@index([userEmail])
 }

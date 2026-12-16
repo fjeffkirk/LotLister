@@ -4,6 +4,7 @@ import './listing-profile';
 import './review-preflight';
 import './card-listings';
 import './ebay';
+import './ebay-best-offer';
 import './ebay-listings';
 import './etsy';
 import './etsy-products';
