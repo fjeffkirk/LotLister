@@ -1,7 +1,7 @@
 import { centsFromMoneyString, formatUsdFromCents, isFixedPriceFormat } from './ebay-price';
 import { decodeXml } from './ebay';
 
-export type OfferChange = { action: 'disable' } | { action: 'minimum'; minimumCents: number };
+export type OfferChange = { action: 'disable' } | { action: 'minimum' | 'enableMinimum'; minimumCents: number };
 
 const CARD_SINGLES = new Set(['261328', '183454', '183050']);
 const prefix = '<?xml version="1.0" encoding="utf-8"?>';
@@ -72,8 +72,8 @@ export function exclusion(item: OfferSnapshot, change: OfferChange, underCents: 
   if (!CARD_SINGLES.has(item.category)) return 'eBay did not confirm a supported trading-card singles category';
   if (item.price >= underCents) return 'At or above the price cutoff';
   if (item.enabled === null) return 'eBay did not confirm whether Best Offer is enabled';
-  if (change.action === 'minimum') {
-    if (!item.enabled) return 'Best Offer is off; this will not enable it';
+  if (change.action !== 'disable') {
+    if (change.action === 'minimum' && !item.enabled) return 'Best Offer is off; this will not enable it';
     if (change.minimumCents >= item.price) return 'Minimum must be below the item price';
     if (item.autoAccept != null && change.minimumCents > item.autoAccept) return 'Existing auto-accept price is below the proposed minimum';
   }
@@ -81,11 +81,22 @@ export function exclusion(item: OfferSnapshot, change: OfferChange, underCents: 
 }
 
 export function reviseBestOfferXml(id: string, change: OfferChange) {
-  if (change.action === 'minimum' && (!Number.isSafeInteger(change.minimumCents) || change.minimumCents <= 0)) {
+  if (change.action !== 'disable' && (!Number.isSafeInteger(change.minimumCents) || change.minimumCents <= 0)) {
     throw new Error('Minimum must be a positive number of USD cents');
   }
   const fields = change.action === 'disable'
     ? '<BestOfferDetails><BestOfferEnabled>false</BestOfferEnabled></BestOfferDetails>'
-    : `<ListingDetails><MinimumBestOfferPrice currencyID="USD">${formatUsdFromCents(change.minimumCents)}</MinimumBestOfferPrice></ListingDetails>`;
+    : `${change.action === 'enableMinimum' ? '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>' : ''}<ListingDetails><MinimumBestOfferPrice currencyID="USD">${formatUsdFromCents(change.minimumCents)}</MinimumBestOfferPrice></ListingDetails>`;
   return `${prefix}<ReviseFixedPriceItemRequest xmlns="${namespace}"><Item><ItemID>${checkedId(id)}</ItemID>${fields}</Item></ReviseFixedPriceItemRequest>`;
+}
+
+/** An exclusive disable cutoff and an exact percentage-of-price floor above it.
+ * Round up so a fractional cent cannot admit an offer below the requested floor.
+ */
+export function cardBestOfferPolicy(priceCents: number, cutoffCents: number, discountBps: number, enableOffers: boolean): OfferChange {
+  if (priceCents < cutoffCents) return { action: 'disable' };
+  return {
+    action: enableOffers ? 'enableMinimum' : 'minimum',
+    minimumCents: Math.ceil((priceCents * (10000 - discountBps)) / 10000),
+  };
 }
