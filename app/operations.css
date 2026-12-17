@@ -1462,6 +1462,34 @@
 .ll .kpis small.negative {
   color: var(--red);
 }
+.ll .profit-projection {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 16px;
+  margin: 12px 16px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  background: #ffffff03;
+}
+.ll .profit-projection .projection-label {
+  font-size: 0.84rem;
+  font-weight: 560;
+}
+.ll .profit-projection .projection-note {
+  margin-top: 3px;
+  color: #a5b2c8;
+  font-size: 0.75rem;
+}
+.ll .profit-projection .projection-amount {
+  color: var(--text);
+  font-size: clamp(1.05rem, 2vw, 1.35rem);
+  font-weight: 630;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
 .ll .plot {
   flex: 1;
   display: flex;
