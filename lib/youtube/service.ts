@@ -25,6 +25,7 @@ import {
   assertSameChannel,
   buildMetadataUpdate,
   buildPublishBody,
+  buildMakePrivateBody,
   buildScheduleBody,
   interpretVideo,
   redactSecrets,
@@ -296,6 +297,60 @@ export async function publishVideo(accountId: string, connectionId: string, vide
     ...report,
     video: publicVideo(connection, fresh),
   };
+  });
+}
+
+/** Explicitly selected existing uploads only. Never publishes, cancels, or deletes. */
+export async function makeVideosPrivate(accountId: string, input: {
+  connectionId: string;
+  expectedChannelId: string;
+  videoIds: string[];
+}) {
+  return callYoutube(input.connectionId, async () => {
+    const connection = await requireOwnedConnection(accountId, input.connectionId);
+    assertSameChannel(input.expectedChannelId, connection.channelId);
+    if (connection.status !== 'connected') {
+      throw new YoutubeUserError('reconnect_required', connection.statusDetail || 'Reconnect this YouTube channel in LotLister settings.');
+    }
+    const token = await getValidAccessToken(accountId, connection.id);
+    const results = [];
+    // Preflight the whole batch before the first write. For later batches
+    // callers must supply the exact IDs again, not a moving inventory filter.
+    const checked = [];
+    for (const id of input.videoIds) {
+      const video = await getVideo(token, id);
+      assertSameChannel(video.snippet?.channelId, connection.channelId);
+      if (video.id !== id) throw new YoutubeUserError('not_found', 'YouTube did not return the exact requested upload.');
+      const update = buildMakePrivateBody(video);
+      if (update && (!video.etag || video.etag === '*')) {
+        throw new YoutubeUserError('visibility_conflict', 'YouTube did not return a usable revision for the upload.');
+      }
+      checked.push({ id, video, update });
+    }
+    for (const { id, video, update } of checked) {
+      if (!update) {
+        results.push({ videoId: id, status: 'already_private' });
+        continue;
+      }
+      const etag = video.etag!;
+      try {
+        await updateVideo(token, update.part, update.body, etag.startsWith('"') ? etag : '"' + etag + '"');
+        const fresh = await getVideo(token, id);
+        assertSameChannel(fresh.snippet?.channelId, connection.channelId);
+        if (fresh.id !== id || fresh.status?.privacyStatus !== 'private' || fresh.status.publishAt != null) {
+          throw new YoutubeUserError('visibility_unconfirmed', 'YouTube has not confirmed that this upload is private and unscheduled.');
+        }
+        results.push({ videoId: id, status: 'made_private' });
+      } catch (error) {
+        // Do not retry an uncertain write or proceed with the rest of the batch.
+        if (error instanceof YoutubeUserError && error.code === 'reconnect_required') throw error;
+        results.push({ videoId: id, status: 'unconfirmed', message: 'Check the upload inventory before retrying.' });
+        break;
+      }
+    }
+    return { connectionId: connection.id, channelId: connection.channelId, results,
+      notAttempted: input.videoIds.slice(results.length), complete: results.length === checked.length &&
+        results.every(result => result.status !== 'unconfirmed') };
   });
 }
 

@@ -241,3 +241,45 @@ describe('direct booking controls without a deployment plan', () => {
     expect(writes).toHaveLength(0);
   });
 });
+
+describe('existing upload privacy', () => {
+  const tool = 'youtube_videos_make_private';
+  const input = { connectionId, expectedChannelId: channelId, videoIds: [source, target], privacyIntent: true };
+  const setExisting = () => {
+    videos[source].status = { ...writable, privacyStatus: 'public' };
+    videos[target].status = { ...writable, privacyStatus: 'unlisted' };
+  };
+  it('makes public and unlisted uploads private, preserves status settings, and is idempotent', async () => {
+    setExisting();
+    expect(await call(tool, input)).toMatchObject({ complete: true, notAttempted: [],
+      results: [{ videoId: source, status: 'made_private' }, { videoId: target, status: 'made_private' }] });
+    expect(writes).toEqual([{ id: source, status: writable }, { id: target, status: writable }]);
+    expect(await call(tool, input)).toMatchObject({ complete: true,
+      results: [{ status: 'already_private' }, { status: 'already_private' }] });
+    expect(writes).toHaveLength(2);
+  });
+  it('refuses a scheduled upload before modifying any selected uploads', async () => {
+    setExisting();
+    videos[target].status = { ...writable, publishAt };
+    await expect(call(tool, input)).rejects.toThrow(/unscheduled/);
+    expect(writes).toHaveLength(0);
+  });
+  it('requires the authorized account, exact channel and explicit intent', async () => {
+    setExisting();
+    await expect(call(tool, input, 'not-owner')).rejects.toThrow();
+    await expect(call(tool, input, 'owner', 'lotlister.read')).rejects.toThrow();
+    await expect(call(tool, { ...input, expectedChannelId: 'UC' + 'y'.repeat(22) })).rejects.toThrow();
+    await expect(call(tool, { ...input, privacyIntent: false })).rejects.toThrow();
+    await expect(call(tool, { ...input, videoIds: [source, source] })).rejects.toThrow();
+    videos[target].snippet!.channelId = 'UC' + 'z'.repeat(22);
+    await expect(call(tool, input)).rejects.toThrow();
+    expect(writes).toHaveLength(0);
+  });
+  it('verifies the readback and stops without retrying or attempting subsequent writes', async () => {
+    setExisting();
+    mode = 'ignored';
+    expect(await call(tool, input)).toMatchObject({ complete: false, notAttempted: [target],
+      results: [{ videoId: source, status: 'unconfirmed' }] });
+    expect(writes).toHaveLength(1);
+  });
+});

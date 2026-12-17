@@ -5,6 +5,7 @@ import {
   DIRECT_UPLOAD_INSTRUCTIONS,
   cancelVideoSchedule,
   listConnections,
+  makeVideosPrivate,
   prepareMedia,
   publishVideo,
   readVideo,
@@ -381,6 +382,32 @@ registerTool({
       publicationIntent: z.literal(true),
     }).strict().parse(args);
     return publishVideo(ctx.accountId, parsed.connectionId, parsed.videoId, parsed.visibility, parsed.publicationIntent);
+  },
+});
+
+registerTool({
+  name: 'youtube_videos_make_private',
+  description: 'Make explicitly selected existing public or unlisted uploads private, without deleting them or changing schedules. Requires the exact owner channel, 1–10 exact video IDs and explicit owner privacy intent. Already-private unscheduled uploads are no-ops. Verify each result before continuing; stops on an unconfirmed write.',
+  effect: 'youtube', readOnly: false, idempotent: true, openWorld: true,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      connectionId: { type: 'string', minLength: 8, maxLength: 40 },
+      expectedChannelId: { type: 'string', pattern: '^UC[A-Za-z0-9_-]{22}$' },
+      videoIds: { type: 'array', items: { type: 'string', pattern: '^[A-Za-z0-9_-]{11}$' }, minItems: 1, maxItems: 10, uniqueItems: true },
+      privacyIntent: { type: 'boolean', const: true },
+    },
+    required: ['connectionId', 'expectedChannelId', 'videoIds', 'privacyIntent'],
+    additionalProperties: false,
+  },
+  async handler(ctx, args) {
+    const input = z.object({
+      connectionId, expectedChannelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/),
+      videoIds: z.array(z.string().regex(/^[A-Za-z0-9_-]{11}$/)).min(1).max(10)
+        .refine(ids => new Set(ids).size === ids.length, 'Video IDs must be distinct.'),
+      privacyIntent: z.literal(true),
+    }).strict().parse(args);
+    return makeVideosPrivate(ctx.accountId, input);
   },
 });
 
