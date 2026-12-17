@@ -363,6 +363,19 @@ export function buildPublishBody(existing: YoutubeVideo, visibility: 'public' | 
   };
 }
 
+export function buildMakePrivateBody(existing: YoutubeVideo) {
+  const current = existing.status?.privacyStatus;
+  if (!existing.id || existing.status?.publishAt != null ||
+      (current !== 'public' && current !== 'unlisted' && current !== 'private')) {
+    throw new YoutubeUserError('visibility_conflict', 'Expected an existing unscheduled upload with known visibility.');
+  }
+  if (current === 'private') return null;
+  return {
+    part: 'status',
+    body: { id: existing.id, status: preservedStatus(existing, { privacyStatus: 'private' }) },
+  };
+}
+
 /** PUT replaces the status part. The null below deliberately omits publishAt
  * from the wire while preserving every other writable status setting. */
 export function buildPrivateCancellation(existing: YoutubeVideo, expectedPublishAt: string, now = Date.now()) {
