@@ -387,6 +387,10 @@ export default function Home() {
   const pendingNames = pendingStores.map((s) => channels[s]).join(', ');
   const opsSyncing = loading.length > 0;
   const canShow = !!data && !!included.length;
+  const annualProfit =
+    canShow && valid && lastQueryRef.current === query && Number.isFinite(now.sums[3])
+      ? (now.sums[3] / days) * 365
+      : null;
   const loaded = available.length > 0;
   const production = rows.filter((r) => !r.issue && r.family !== 'Pick & pack');
   const top = batches(production)
@@ -492,6 +496,19 @@ export default function Home() {
                                 ? 'No prior sales'
                                 : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
                         </small>
+                        {i === 3 && annualProfit != null && (
+                          <small
+                            className={(annualProfit < 0 ? 'negative' : '') + pulseCls}
+                            style={{ textAlign: 'left', overflowWrap: 'anywhere' }}
+                            title={
+                              days === 1
+                                ? 'Selected day’s estimated profit multiplied by 365.'
+                                : 'Average estimated daily profit for the selected dates multiplied by 365.'
+                            }
+                          >
+                            365-day projection: {money(annualProfit)}
+                          </small>
+                        )}
                       </>
                     )}
                   </button>
