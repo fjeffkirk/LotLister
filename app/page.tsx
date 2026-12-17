@@ -496,25 +496,24 @@ export default function Home() {
                                 ? 'No prior sales'
                                 : (delta > 0 ? '+' : '') + delta.toFixed(1) + '%'}
                         </small>
-                        {i === 3 && annualProfit != null && (
-                          <small
-                            className={(annualProfit < 0 ? 'negative' : '') + pulseCls}
-                            style={{ textAlign: 'left', overflowWrap: 'anywhere' }}
-                            title={
-                              days === 1
-                                ? 'Selected day’s estimated profit multiplied by 365.'
-                                : 'Average estimated daily profit for the selected dates multiplied by 365.'
-                            }
-                          >
-                            365-day projection: {money(annualProfit)}
-                          </small>
-                        )}
                       </>
                     )}
                   </button>
                 );
               })}
             </div>
+            {annualProfit != null && (
+              <div className="profit-projection">
+                <div>
+                  <p className="projection-label">Projected yearly profit</p>
+                  <p className="projection-note">
+                    {range === '1d' ? 'Today so far × 365' : days === 1 ? 'Selected day × 365' : 'Daily average × 365'}
+                    {' · Projection'}
+                  </p>
+                </div>
+                <p className="projection-amount">{money(annualProfit)}</p>
+              </div>
+            )}
             {canShow ? (
               <Trend metric={metric} current={now.series} prior={prior.series} start={start} pulsing={isSyncing} />
             ) : isSyncing && valid ? (
