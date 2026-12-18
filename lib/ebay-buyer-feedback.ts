@@ -24,6 +24,7 @@ export function parseAwaitingFeedback(xml: string, seller: string) {
   const totalPages = tag(tag(result, 'PaginationResult'), 'TotalNumberOfPages');
   if (!/^\d{1,5}$/.test(totalPages)) throw new Error('eBay did not report feedback feed pagination');
   const lines: FeedbackLine[] = [];
+  const alreadyLeft: FeedbackLine[] = [];
   let excluded = 0;
   for (const [, row] of tag(result, 'TransactionArray').matchAll(/<Transaction(?:\s[^>]*)?>([\s\S]*?)<\/Transaction>/g)) {
     const buyer = decodeXml(tag(tag(row, 'Buyer'), 'UserID'));
@@ -35,9 +36,11 @@ export function parseAwaitingFeedback(xml: string, seller: string) {
       excluded++;
       continue;
     }
-    lines.push({ orderLineId, buyer, title: decodeXml(tag(item, 'Title')).slice(0, 160) });
+    const line = { orderLineId, buyer, title: decodeXml(tag(item, 'Title')).slice(0, 160) };
+    if (/<FeedbackLeft(?:[\s/>])/.test(row)) alreadyLeft.push(line);
+    else lines.push(line);
   }
-  return { totalPages: Number(totalPages), lines, excluded };
+  return { totalPages: Number(totalPages), lines, alreadyLeft, excluded };
 }
 
 export function completeSaleFeedbackXml(line: FeedbackLine) {

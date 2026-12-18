@@ -4,7 +4,7 @@ import { useState } from 'react';
 
 type Preview = {
   seller: string; eligible: number; excluded: number; previewId: string | null; comment: string;
-  uncertainPreviouslyAttempted: number;
+  uncertainPreviouslyAttempted: number; alreadyOnEbay: number;
 };
 type Outcome = { orderLineId: string; status: string };
 type Progress = { stopped: boolean; outcomes: Outcome[]; nextOffset: number | null };
@@ -63,6 +63,7 @@ export function EbayBuyerFeedback() {
       {batch && <div className="space-y-2 text-sm">
         <p role="status">{batch.eligible} eligible order {batch.eligible === 1 ? 'line' : 'lines'} for {batch.seller}.</p>
         {batch.uncertainPreviouslyAttempted > 0 && <p>{batch.uncertainPreviouslyAttempted} uncertain attempts held for review.</p>}
+        {batch.alreadyOnEbay > 0 && <p>{batch.alreadyOnEbay} already have seller feedback on eBay.</p>}
         {batch.excluded > 0 && <p>{batch.excluded} entries skipped because they were not verified seller-to-buyer transactions.</p>}
         {batch.previewId && <>
           <p>Positive feedback: “{batch.comment}”</p>
@@ -70,7 +71,7 @@ export function EbayBuyerFeedback() {
         </>}
       </div>}
       {result && <p role="status" className="text-sm">
-        Posted: {result.posted ?? 0}. Already posted or no longer eligible: {(result.already_posted ?? 0) + (result.no_longer_eligible ?? 0)}. Needs review: {needsReview}. Expired: {result.expired ?? 0}.
+        Posted: {result.posted ?? 0}. Already posted or no longer eligible: {(result.already_posted ?? 0) + (result.already_on_ebay ?? 0) + (result.no_longer_eligible ?? 0)}. Needs review: {needsReview}. Expired: {result.expired ?? 0}.
       </p>}
       {error && <p role="alert" className="text-sm text-red-300">{error}</p>}
     </section>
