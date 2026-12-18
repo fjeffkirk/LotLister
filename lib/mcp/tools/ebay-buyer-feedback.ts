@@ -5,8 +5,8 @@ import {
   parseVerifyAddItemResponse, tradingCall,
 } from '../../ebay';
 import {
-  awaitingFeedbackXml, BUYER_FEEDBACK_COMMENT, confirmedFeedbackId,
-  FEEDBACK_MAX_PAGES, leaveBuyerFeedbackXml, parseAwaitingFeedback, type FeedbackLine,
+  awaitingFeedbackXml, BUYER_FEEDBACK_COMMENT, buyerFeedbackReadback, confirmedFeedbackId, feedbackReadbackXml,
+  FEEDBACK_MAX_PAGES, feedbackTransactionEligibility, feedbackTransactionXml, leaveBuyerFeedbackXml, parseAwaitingFeedback, type FeedbackLine,
 } from '../../ebay-buyer-feedback';
 import prisma from '../../prisma';
 import { registerTool, type LotlisterTool } from '../registry';
@@ -64,7 +64,22 @@ async function gateway(accountId: string) {
       }
       return { lines, excluded: excluded + conflicts.size };
     },
-    async post(line: FeedbackLine) { return confirmedFeedbackId(await call('LeaveFeedback', leaveBuyerFeedbackXml(line))); },
+    async verifyTransaction(line: FeedbackLine) {
+      const xml = await call('GetItemTransactions', feedbackTransactionXml(line.orderLineId));
+      return feedbackTransactionEligibility(xml, line, seller);
+    },
+    async readback(orderLineId: string) {
+      return buyerFeedbackReadback(await call('GetFeedback', feedbackReadbackXml(orderLineId)), orderLineId, [seller, identity.userId!]);
+    },
+    async post(line: FeedbackLine) {
+      const result = await call('LeaveFeedback', leaveBuyerFeedbackXml(line));
+      try { return confirmedFeedbackId(result); }
+      catch {
+        const verified = await this.readback(line.orderLineId);
+        if (verified?.matchesComment) return verified.feedbackId;
+        throw new Error('eBay acknowledged the call but did not return a receipt or matching feedback record');
+      }
+    },
   };
 }
 
@@ -134,6 +149,13 @@ export const buyerFeedbackApplyTool: LotlisterTool = {
       if (prior) return { orderLineId: line.orderLineId, status: prior.status === 'posted' ? 'already_posted' : 'held_for_review', feedbackId: prior.feedbackId };
       const current = lines.get(line.orderLineId);
       if (!current || current.buyer !== line.buyer) return { orderLineId: line.orderLineId, status: 'no_longer_eligible' };
+      try {
+        const excluded = await live.verifyTransaction(current);
+        if (excluded) return { orderLineId: line.orderLineId, status: 'no_longer_eligible', reason: excluded };
+      } catch (error) {
+        return { orderLineId: line.orderLineId, status: 'transaction_check_failed', reason: error instanceof Error ? error.message.slice(0, 300) : 'eBay transaction lookup failed' };
+      }
+      if (preview!.expiresAt <= new Date()) return { orderLineId: line.orderLineId, status: 'expired' };
       // Atomic cross-preview claim. An interrupted process intentionally leaves a permanent hold.
       const claim = await prisma.ebayBuyerFeedbackAttempt.createMany({ data: [{ ...key, status: 'posting' }], skipDuplicates: true });
       if (claim.count !== 1) return { orderLineId: line.orderLineId, status: 'held_for_review' };
@@ -147,8 +169,52 @@ export const buyerFeedbackApplyTool: LotlisterTool = {
       return { orderLineId: line.orderLineId, status: 'posted', feedbackId };
     }
     const outcomes = [];
-    for (let i = 0; i < next.length; i += 3) outcomes.push(...await Promise.all(next.slice(i, i + 3).map(apply)));
-    return { previewId, seller: live.seller, offset, nextOffset: offset + batchSize < planned.length ? offset + batchSize : null, outcomes };
+    let stopped = false;
+    for (const line of next) {
+      const result = await apply(line);
+      outcomes.push(result);
+      if (['unverified', 'transaction_check_failed', 'expired'].includes(result.status)) {
+        stopped = true;
+        break;
+      }
+    }
+    return { previewId, seller: live.seller, offset, stopped,
+      nextOffset: !stopped && offset + batchSize < planned.length ? offset + batchSize : null, outcomes };
   },
 };
 registerTool(buyerFeedbackApplyTool);
+
+registerTool({
+  name: 'ebay_buyer_feedback_reconcile',
+  description: 'Read only: reconcile up to 12 existing uncertain feedback attempts for the connected eBay seller. Checks exact transaction and eBay feedback readback. Does not clear holds, retry, or post.',
+  effect: 'read',
+  inputSchema: { type: 'object', properties: { orderLineIds: { type: 'array', maxItems: 12, items: { type: 'string' } } }, additionalProperties: false },
+  async handler(ctx, args) {
+    const { orderLineIds } = z.object({
+      orderLineIds: z.array(z.string().regex(/^\d{1,19}-\d{1,19}$/)).min(1).max(12).optional(),
+    }).strict().parse(args);
+    const live = await gateway(ctx.accountId);
+    const held = await prisma.ebayBuyerFeedbackAttempt.findMany({
+      where: { sellerKey: live.sellerKey, status: { not: 'posted' },
+        ...(orderLineIds ? { orderLineId: { in: orderLineIds } } : {}) },
+      orderBy: [{ createdAt: 'desc' }, { orderLineId: 'asc' }], take: 12,
+    });
+    const current = (await live.awaiting()).lines;
+    const results = await Promise.all(held.map(async row => {
+      const errors: string[] = [];
+      const line = current.get(row.orderLineId);
+      const receipt = await live.readback(row.orderLineId).catch(error => {
+        errors.push(error instanceof Error ? error.message.slice(0, 300) : 'Feedback readback failed');
+        return null;
+      });
+      const transaction = line ? await live.verifyTransaction(line).catch(error => {
+        errors.push(error instanceof Error ? error.message.slice(0, 300) : 'Transaction lookup failed');
+        return 'Unable to verify exact transaction';
+      }) : null;
+      return { orderLineId: row.orderLineId, title: line?.title, appearsInAwaitingFeed: Boolean(line),
+        transactionPreflight: line ? transaction ?? 'exact_and_inside_60_days' : null,
+        feedbackConfirmed: receipt, errors };
+    }));
+    return { seller: live.seller, results, note: 'No matching record does not establish that a retry is safe. Existing holds were not changed.' };
+  },
+});

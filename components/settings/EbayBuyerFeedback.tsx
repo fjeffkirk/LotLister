@@ -7,7 +7,7 @@ type Preview = {
   uncertainPreviouslyAttempted: number;
 };
 type Outcome = { orderLineId: string; status: string };
-type Progress = { outcomes: Outcome[]; nextOffset: number | null };
+type Progress = { stopped: boolean; outcomes: Outcome[]; nextOffset: number | null };
 
 async function request<T>(body: Record<string, unknown>): Promise<T> {
   const response = await fetch('/api/ebay/buyer-feedback', {
@@ -41,6 +41,7 @@ export function EbayBuyerFeedback() {
         const progress: Progress = await request({ action: 'apply', previewId: batch.previewId, sellerApproved: true, offset });
         for (const row of progress.outcomes) counts[row.status] = (counts[row.status] ?? 0) + 1;
         setResult({ ...counts });
+        if (progress.stopped) setError('Batch stopped after an unconfirmed eBay response. Check the result before starting another batch.');
         offset = progress.nextOffset;
       }
     } catch (err) {
@@ -50,7 +51,7 @@ export function EbayBuyerFeedback() {
     }
   }
 
-  const needsReview = (result?.held_for_review ?? 0) + (result?.unverified ?? 0);
+  const needsReview = (result?.held_for_review ?? 0) + (result?.unverified ?? 0) + (result?.transaction_check_failed ?? 0);
   return (
     <section id="ebay-buyer-feedback" aria-labelledby="buyer-feedback-title" className="mt-6 border-t border-white/10 pt-5 space-y-3">
       <div>

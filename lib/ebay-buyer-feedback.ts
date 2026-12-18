@@ -15,7 +15,7 @@ const validOrderLine = /^\d{1,19}-\d{1,19}$/;
 const validBuyer = /^[^\s<>*\u0000-\u001F\u007F]{1,100}$/u;
 
 export function awaitingFeedbackXml(page: number) {
-  return `${header('GetItemsAwaitingFeedback')}<Pagination><EntriesPerPage>${FEEDBACK_PAGE_SIZE}</EntriesPerPage><PageNumber>${page}</PageNumber></Pagination><Sort>EndTime</Sort></GetItemsAwaitingFeedbackRequest>`;
+  return `${header('GetItemsAwaitingFeedback')}<Pagination><EntriesPerPage>${FEEDBACK_PAGE_SIZE}</EntriesPerPage><PageNumber>${page}</PageNumber></Pagination><Sort>EndTimeDescending</Sort></GetItemsAwaitingFeedbackRequest>`;
 }
 
 export function parseAwaitingFeedback(xml: string, seller: string) {
@@ -42,7 +42,8 @@ export function parseAwaitingFeedback(xml: string, seller: string) {
 
 export function leaveBuyerFeedbackXml(line: FeedbackLine) {
   if (!validOrderLine.test(line.orderLineId) || !validBuyer.test(line.buyer)) throw new Error('Invalid eBay feedback target');
-  return `${header('LeaveFeedback')}<CommentText>${xmlEscape(BUYER_FEEDBACK_COMMENT)}</CommentText><CommentType>Positive</CommentType><OrderLineItemID>${line.orderLineId}</OrderLineItemID><TargetUser>${xmlEscape(line.buyer)}</TargetUser></LeaveFeedbackRequest>`;
+  const [itemId, transactionId] = line.orderLineId.split('-');
+  return `${header('LeaveFeedback')}<CommentText>${xmlEscape(BUYER_FEEDBACK_COMMENT)}</CommentText><CommentType>Positive</CommentType><ItemID>${itemId}</ItemID><TargetUser>${xmlEscape(line.buyer)}</TargetUser><TransactionID>${transactionId}</TransactionID></LeaveFeedbackRequest>`;
 }
 
 export function confirmedFeedbackId(xml: string) {
@@ -51,4 +52,56 @@ export function confirmedFeedbackId(xml: string) {
     throw new Error('eBay did not return a valid feedback receipt');
   }
   return feedbackId;
+}
+
+export function feedbackTransactionXml(orderLineId: string) {
+  if (!validOrderLine.test(orderLineId)) throw new Error('Invalid eBay order line ID');
+  const fields = [
+    'Item.ItemID', 'Item.Seller.UserID', 'TransactionArray.Transaction.CreatedDate',
+    'TransactionArray.Transaction.OrderLineItemID', 'TransactionArray.Transaction.TransactionID',
+    'TransactionArray.Transaction.Buyer.UserID', 'TransactionArray.Transaction.PaidTime',
+    'TransactionArray.Transaction.Status.CompleteStatus',
+  ];
+  return `${header('GetItemTransactions')}${fields.map(field => `<OutputSelector>${field}</OutputSelector>`).join('')}<OrderLineItemID>${orderLineId}</OrderLineItemID></GetItemTransactionsRequest>`;
+}
+
+export function feedbackTransactionEligibility(xml: string, line: FeedbackLine, seller: string, now = Date.now()) {
+  const [itemId, transactionId] = line.orderLineId.split('-');
+  const item = tag(xml, 'Item');
+  const itemSeller = decodeXml(tag(tag(item, 'Seller'), 'UserID'));
+  const rows = [...tag(xml, 'TransactionArray').matchAll(/<Transaction(?:\s[^>]*)?>([\s\S]*?)<\/Transaction>/g)].map(m => m[1]);
+  const tx = rows.length === 1 ? rows[0] : '';
+  if (!/<GetItemTransactionsResponse(?:\s|>)/.test(xml) || tag(item, 'ItemID') !== itemId
+    || (itemSeller && itemSeller.toLowerCase() !== seller.toLowerCase())
+    || tag(tx, 'TransactionID') !== transactionId || tag(tx, 'OrderLineItemID') !== line.orderLineId
+    || decodeXml(tag(tag(tx, 'Buyer'), 'UserID')).toLowerCase() !== line.buyer.toLowerCase()) {
+    return 'eBay transaction lookup did not confirm this exact seller-to-buyer order line';
+  }
+  const created = Date.parse(tag(tx, 'CreatedDate'));
+  if (!Number.isFinite(created) || created > now) return 'eBay did not confirm a valid transaction creation date';
+  if (now - created >= 60 * 24 * 60 * 60 * 1000) return 'Outside eBay’s 60-day feedback window';
+  const paid = Date.parse(tag(tx, 'PaidTime'));
+  if (!Number.isFinite(paid) || paid > now || tag(tag(tx, 'Status'), 'CompleteStatus') !== 'Complete') {
+    return 'eBay did not confirm paid and completed checkout';
+  }
+  return null;
+}
+
+export function feedbackReadbackXml(orderLineId: string) {
+  if (!validOrderLine.test(orderLineId)) throw new Error('Invalid eBay order line ID');
+  return `${header('GetFeedback')}<DetailLevel>ReturnAll</DetailLevel><OrderLineItemID>${orderLineId}</OrderLineItemID></GetFeedbackRequest>`;
+}
+
+export function buyerFeedbackReadback(xml: string, orderLineId: string, sellerNames: string[]) {
+  if (!/<GetFeedbackResponse(?:\s|>)/.test(xml)) throw new Error('Unexpected eBay feedback readback');
+  const knownSellers = new Set(sellerNames.map(name => name.toLowerCase()));
+  const lines = [...tag(xml, 'FeedbackDetailArray').matchAll(/<FeedbackDetail(?:\s[^>]*)?>([\s\S]*?)<\/FeedbackDetail>/g)].map(m => m[1]);
+  const sellerEntries = lines.filter(detail => tag(detail, 'OrderLineItemID') === orderLineId
+    && tag(detail, 'Role') === 'Buyer'
+    && knownSellers.has(decodeXml(tag(detail, 'CommentingUser')).toLowerCase())
+    && tag(detail, 'CommentType') === 'Positive'
+    && /^\d{1,24}$/.test(tag(detail, 'FeedbackID')));
+  if (sellerEntries.length !== 1) return null;
+  return { feedbackId: tag(sellerEntries[0], 'FeedbackID'),
+    matchesComment: decodeXml(tag(sellerEntries[0], 'CommentText')) === BUYER_FEEDBACK_COMMENT };
 }
