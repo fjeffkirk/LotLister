@@ -781,7 +781,8 @@ export async function tradingCall(
   creds: EbayCredentials,
   accessToken: string,
   callName: string,
-  xml: string
+  xml: string,
+  timeoutMs?: number
 ): Promise<{ status: number; text: string }> {
   const response = await fetch(TRADING_URL, {
     method: 'POST',
@@ -797,6 +798,7 @@ export async function tradingCall(
     },
     body: xml,
     cache: 'no-store',
+    signal: timeoutMs == null ? undefined : AbortSignal.timeout(timeoutMs),
   });
   return { status: response.status, text: await response.text() };
 }

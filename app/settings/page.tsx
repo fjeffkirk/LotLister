@@ -9,6 +9,7 @@ import { ShopifySettings } from '../../components/settings/ShopifySettings';
 import { EtsySettings } from '../../components/settings/EtsySettings';
 import { YoutubeSettings } from '../../components/settings/YoutubeSettings';
 import { EbayListingDefaults } from '../../components/settings/EbayListingDefaults';
+import { EbayBuyerFeedback } from '../../components/settings/EbayBuyerFeedback';
 
 interface EbaySettings {
   configured: boolean;
@@ -89,6 +90,7 @@ export default function SettingsPage() {
             </div>
           ) : null}
           <EbayListingDefaults />
+          <EbayBuyerFeedback />
         </section>
 
         <div id="YouTube"><YoutubeSettings /></div>

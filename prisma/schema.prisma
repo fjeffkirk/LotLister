@@ -871,3 +871,23 @@ model EbayBestOfferPreviewLine {
   @@index([previewId, userEmail, status])
   @@index([userEmail])
 }
+
+model EbayBuyerFeedbackPreview {
+  id          String   @id
+  userEmail   String
+  sellerKey   String
+  lines       Json
+  expiresAt   DateTime
+
+  @@index([userEmail, expiresAt])
+}
+
+model EbayBuyerFeedbackAttempt {
+  sellerKey    String
+  orderLineId  String
+  status       String
+  feedbackId   String?
+  createdAt    DateTime @default(now())
+
+  @@id([sellerKey, orderLineId])
+}

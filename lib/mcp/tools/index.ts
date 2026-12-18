@@ -5,6 +5,7 @@ import './review-preflight';
 import './card-listings';
 import './ebay';
 import './ebay-best-offer';
+import './ebay-buyer-feedback';
 import './ebay-listings';
 import './etsy';
 import './etsy-products';
