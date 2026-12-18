@@ -20,7 +20,7 @@ vi.mock('../lib/ebay', async (original) => ({
   getEbayCredentials: async () => ({}), getValidEbayAccessToken: async () => 'test-token',
 }));
 import { dispatchMcp } from '../lib/mcp/protocol';
-import { BUYER_FEEDBACK_COMMENT, parseAwaitingFeedback } from '../lib/ebay-buyer-feedback';
+import { BUYER_FEEDBACK_COMMENT, feedbackTransactionEligibility, parseAwaitingFeedback, purchaseFeedbackXml } from '../lib/ebay-buyer-feedback';
 
 const ctx: McpContext & { clientId: string } = { accountId: 'stable', scopes: ['lotlister.read', 'lotlister.listings'], clientId: 'test' };
 const entry = (id: string, buyer = 'buyer') => `<Transaction><Buyer><UserID>${buyer}</UserID></Buyer><Item><ItemID>${id}</ItemID><Title>Card &amp; case</Title></Item><TransactionID>0</TransactionID><OrderLineItemID>${id}-0</OrderLineItemID></Transaction>`;
@@ -151,5 +151,32 @@ describe('manual eBay seller-to-buyer feedback MCP', () => {
     m.identity.mockResolvedValueOnce({ userId: 'different', username: 'seller' });
     expect(await preview()).toHaveProperty('error');
     expect(m.call).not.toHaveBeenCalled();
+  });
+});
+
+describe('feedback on purchases from sellers', () => {
+  const purchased = '<Transaction><Item><Seller><UserID>shop</UserID></Seller><Title>My purchase</Title><ItemID>321</ItemID></Item><TransactionID>4</TransactionID><OrderLineItemID>321-4</OrderLineItemID></Transaction>';
+  const line = { orderLineId: '321-4', buyer: 'shop', title: 'My purchase' };
+  it('selects only purchases and does not confuse my seller orders with purchases', async () => {
+    m.call.mockResolvedValueOnce(response(feed(purchased + entry('123'))));
+    expect(await call('ebay_purchase_feedback_preview', {})).toMatchObject({
+      previewId: expect.stringMatching(/^purchase_feedback_/), direction: 'buyer_to_seller', eligible: 1, detailedRating: 5,
+    });
+  });
+  it('requires exact seller, authenticated buyer, paid status and delivery for purchases', () => {
+    const date = new Date(Date.now() - 3600000).toISOString();
+    const response = `<GetItemTransactionsResponse><Item><ItemID>321</ItemID><Seller><UserID>shop</UserID></Seller></Item>
+      <TransactionArray><Transaction><Buyer><UserID>stable</UserID></Buyer><OrderLineItemID>321-4</OrderLineItemID>
+      <TransactionID>4</TransactionID><CreatedDate>${date}</CreatedDate><PaidTime>${date}</PaidTime><Status><CompleteStatus>Complete</CompleteStatus></Status>
+      <ShippingPackageInfo><ActualDeliveryTime>${date}</ActualDeliveryTime></ShippingPackageInfo></Transaction></TransactionArray></GetItemTransactionsResponse>`;
+    const flags = { shipping: false };
+    expect(feedbackTransactionEligibility(response, line, 'seller', Date.now(), 'stable', flags)).toBeNull();
+    expect(flags.shipping).toBe(true);
+    expect(feedbackTransactionEligibility(response.replace('ActualDeliveryTime', 'Date').replace('/ActualDeliveryTime', '/Date'), line, 'seller', Date.now(), 'stable', flags)).toMatch(/delivery/);
+    expect(() => feedbackTransactionEligibility(response.replace('shop', 'not-the-seller'), line, 'seller', Date.now(), 'stable', flags)).toThrow();
+    const xml = purchaseFeedbackXml(line, true);
+    expect(xml).toContain('<TargetUser>shop</TargetUser>');
+    expect(xml.match(/<Rating>5<\/Rating>/g)).toHaveLength(4);
+    expect(xml).not.toContain('ItemArrivedWithinEDD');
   });
 });

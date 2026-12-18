@@ -6,17 +6,18 @@ import {
 } from '../../ebay';
 import {
   awaitingFeedbackXml, BUYER_FEEDBACK_COMMENT, buyerFeedbackReadback, completeSaleFeedbackXml, feedbackReadbackXml,
-  FEEDBACK_MAX_PAGES, feedbackTransactionEligibility, feedbackTransactionXml, parseAwaitingFeedback, tag, type FeedbackLine,
+  FEEDBACK_MAX_PAGES, feedbackTransactionEligibility, feedbackTransactionXml, parseAwaitingFeedback, tag, purchaseFeedbackXml, PURCHASE_COMMENT, type FeedbackLine,
 } from '../../ebay-buyer-feedback';
 import prisma from '../../prisma';
 import { registerTool, type LotlisterTool } from '../registry';
 
-const batchSize = 12;
+const batchSize = 6;
+const legacyBatchSize = 12;
 const feedbackLine = z.object({
   orderLineId: z.string().regex(/^\d{1,19}-\d{1,19}$/), buyer: z.string(), title: z.string(),
 }).strict();
 
-async function gateway(accountId: string) {
+async function gateway(accountId: string, purchase = false) {
   const credentials = await getEbayCredentials();
   const connection = await prisma.ebayConnection.findUnique({
     where: { userEmail: accountId }, select: { ebayUserId: true, ebayUsername: true },
@@ -30,12 +31,12 @@ async function gateway(accountId: string) {
     throw new Error('LotLister could not verify the connected eBay seller identity; no feedback was posted by this call');
   }
   const seller = identity.username;
-  const sellerKey = createHash('sha256').update(identity.userId).digest('hex');
+  const sellerKey = createHash('sha256').update(purchase ? `purchase:${identity.userId}` : identity.userId).digest('hex');
   async function call(name: string, xml: string) {
     const response = await tradingCall(credentials!, token, name, xml, 10_000);
     const parsed = parseVerifyAddItemResponse(response.text);
-    if (name === 'CompleteSale' && response.status === 200 && tag(response.text, 'Ack') === 'Failure'
-      && /<CompleteSaleResponse(?:\s|>)/.test(response.text)
+    if (['CompleteSale', 'LeaveFeedback'].includes(name) && response.status === 200 && tag(response.text, 'Ack') === 'Failure'
+      && response.text.includes(`<${name}Response`)
       && [...response.text.matchAll(/<Errors(?:\s[^>]*)?>([\s\S]*?)<\/Errors>/g)]
         .some(([, entry]) => tag(entry, 'ErrorCode') === '834')) return null;
     if (response.status !== 200 || !parsed.ok) throw new Error(`${name} not confirmed by eBay (HTTP ${response.status}): ${parsed.errors.join('; ').slice(0, 200)}`);
@@ -50,7 +51,7 @@ async function gateway(accountId: string) {
       let pages = 1;
       let excluded = 0;
       for (let p = 1; p <= pages; p++) {
-        const result = parseAwaitingFeedback((await call('GetItemsAwaitingFeedback', awaitingFeedbackXml(p)))!, seller);
+        const result = parseAwaitingFeedback((await call('GetItemsAwaitingFeedback', awaitingFeedbackXml(p)))!, seller, purchase);
         if (p === 1) {
           pages = result.totalPages;
           if (pages > FEEDBACK_MAX_PAGES) throw new Error('The eBay feedback queue exceeded the safe preview limit');
@@ -71,32 +72,35 @@ async function gateway(accountId: string) {
       for (const id of alreadyLeft.keys()) lines.delete(id);
       return { lines, alreadyLeft, excluded: excluded + conflicts.size };
     },
-    async verifyTransaction(line: FeedbackLine) {
-      const xml = await call('GetItemTransactions', feedbackTransactionXml(line.orderLineId));
-      return feedbackTransactionEligibility(xml!, line, seller, Date.now(), identity.userId!);
+    async verifyTransaction(line: FeedbackLine, shipping?: { shipping: boolean }) {
+      const xml = await call('GetItemTransactions', feedbackTransactionXml(line.orderLineId, purchase));
+      return feedbackTransactionEligibility(xml!, line, seller, Date.now(), identity.userId!, purchase ? (shipping ?? { shipping: false }) : undefined);
     },
     async readback(orderLineId: string) {
-      return buyerFeedbackReadback((await call('GetFeedback', feedbackReadbackXml(orderLineId)))!, orderLineId, [seller, identity.userId!]);
+      return buyerFeedbackReadback((await call('GetFeedback', feedbackReadbackXml(orderLineId)))!, orderLineId, [seller, identity.userId!], purchase);
     },
-    async post(line: FeedbackLine) {
-      const result = await call('CompleteSale', completeSaleFeedbackXml(line));
+    async post(line: FeedbackLine, shipping: boolean) {
+      const name = purchase ? 'LeaveFeedback' : 'CompleteSale';
+      const result = await call(name, purchase ? purchaseFeedbackXml(line, shipping) : completeSaleFeedbackXml(line));
       if (result === null) return null; // eBay explicitly says feedback already exists.
-      if (!/<CompleteSaleResponse(?:\s|>)/.test(result)) throw new Error('Unexpected eBay feedback response');
+      if (!result.includes(`<${name}Response`)) throw new Error('Unexpected eBay feedback response');
+      const receipt = tag(result, 'FeedbackID');
+      if (purchase && /^\d{1,24}$/.test(receipt)) return receipt;
       const verified = await this.readback(line.orderLineId);
       if (verified?.matchesComment) return verified.feedbackId;
-      throw new Error('eBay acknowledged CompleteSale but did not return a matching feedback record');
+      throw new Error('eBay acknowledged the write but did not return a matching feedback record');
     },
   };
 }
 
-export const buyerFeedbackPreviewTool: LotlisterTool = {
-  name: 'ebay_buyer_feedback_preview',
-  description: 'Preview a one-time manual batch of Positive feedback for buyers on the connected eBay seller account. Includes only completed order lines eBay reports as awaiting seller feedback. No star ratings, no scheduling, no posting. Use the returned preview ID only when the seller explicitly asks to post.',
+function previewTool(purchase: boolean): LotlisterTool { return {
+  name: purchase ? 'ebay_purchase_feedback_preview' : 'ebay_buyer_feedback_preview',
+  description: purchase ? 'Preview outgoing positive feedback for sellers on purchases you made through the connected eBay account. Paid, delivered purchases only at apply time. No writes or scheduling. Only post when the owner asks.' : 'Preview a one-time manual batch of Positive feedback for buyers on the connected eBay seller account. Includes only completed order lines eBay reports as awaiting seller feedback. No star ratings, no scheduling, no posting. Use the returned preview ID only when the seller explicitly asks to post.',
   effect: 'read',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   async handler(ctx, args) {
     z.object({}).strict().parse(args);
-    const live = await gateway(ctx.accountId);
+    const live = await gateway(ctx.accountId, purchase);
     const { lines, alreadyLeft, excluded } = await live.awaiting();
     const seen = lines.size ? await prisma.ebayBuyerFeedbackAttempt.findMany({
       where: { sellerKey: live.sellerKey, orderLineId: { in: [...lines.keys()] } },
@@ -104,7 +108,7 @@ export const buyerFeedbackPreviewTool: LotlisterTool = {
     }) : [];
     for (const row of seen) lines.delete(row.orderLineId);
     const remaining = [...lines.values()];
-    const id = remaining.length ? `feedback_${randomBytes(16).toString('hex')}` : null;
+    const id = remaining.length ? `${purchase ? 'purchase_feedback' : 'feedback'}_${randomBytes(16).toString('hex')}` : null;
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
     // Prune expired snapshots opportunistically. No automation or timer.
     await prisma.ebayBuyerFeedbackPreview.deleteMany({ where: { userEmail: ctx.accountId, expiresAt: { lte: new Date() } } });
@@ -115,28 +119,31 @@ export const buyerFeedbackPreviewTool: LotlisterTool = {
       eligible: remaining.length, excluded, alreadyOnEbay: alreadyLeft.size, previouslyAttempted: seen.length,
       uncertainPreviouslyAttempted: seen.filter(row => ['posting', 'unverified'].includes(row.status)).length,
       sample: remaining.slice(0, 5).map(({ orderLineId, title }) => ({ orderLineId, title })),
-      comment: BUYER_FEEDBACK_COMMENT, rating: 'Positive' };
+      comment: purchase ? PURCHASE_COMMENT : BUYER_FEEDBACK_COMMENT, rating: 'Positive', direction: purchase ? 'buyer_to_seller' : 'seller_to_buyer', detailedRating: purchase ? 5 : null };
   },
-};
+}; }
+export const buyerFeedbackPreviewTool = previewTool(false);
+export const purchaseFeedbackPreviewTool = previewTool(true);
 registerTool(buyerFeedbackPreviewTool);
+registerTool(purchaseFeedbackPreviewTool);
 
-export const buyerFeedbackApplyTool: LotlisterTool = {
-  name: 'ebay_buyer_feedback_apply',
-  description: 'Post generic Positive feedback to the exact manually authorized eBay buyer-feedback preview. Only invoke when the seller explicitly asks to post. Use nextOffset with the same previewId for remaining slices of the same approved batch. Never automatically retry unverified attempts or run on a schedule. Does not leave star ratings or reply to received feedback.',
+function applyTool(purchase: boolean): LotlisterTool { const size = purchase ? batchSize : legacyBatchSize; const idPattern = purchase ? /^purchase_feedback_[0-9a-f]{32}$/ : /^feedback_[0-9a-f]{32}$/; return {
+  name: purchase ? 'ebay_purchase_feedback_apply' : 'ebay_buyer_feedback_apply',
+  description: purchase ? 'Manually post positive feedback and applicable five-star ratings to sellers on your verified delivered eBay purchases, using the exact preview. Only upon explicit user authorization. Continue using nextOffset; no scheduling or automatic retries.' : 'Post generic Positive feedback to the exact manually authorized eBay buyer-feedback preview. Only invoke when the seller explicitly asks to post. Use nextOffset with the same previewId for remaining slices of the same approved batch. Never automatically retry unverified attempts or run on a schedule. Does not leave star ratings or reply to received feedback.',
   effect: 'listing',
   openWorld: true,
   inputSchema: {
     type: 'object', additionalProperties: false, required: ['previewId', 'sellerApproved'],
     properties: {
-      previewId: { type: 'string', pattern: '^feedback_[0-9a-f]{32}$' },
+      previewId: { type: 'string', pattern: idPattern.source },
       sellerApproved: { type: 'boolean', const: true },
       offset: { type: 'integer', minimum: 0, maximum: 5000 },
     },
   },
   async handler(ctx, args) {
     const { previewId, offset } = z.object({
-      previewId: z.string().regex(/^feedback_[0-9a-f]{32}$/), sellerApproved: z.literal(true),
-      offset: z.number().int().min(0).max(5000).multipleOf(batchSize).default(0),
+      previewId: z.string().regex(idPattern), sellerApproved: z.literal(true),
+      offset: z.number().int().min(0).max(5000).multipleOf(size).default(0),
     }).strict().parse(args);
     const preview = await prisma.ebayBuyerFeedbackPreview.findFirst({
       where: { id: previewId, userEmail: ctx.accountId, expiresAt: { gt: new Date() } },
@@ -147,7 +154,7 @@ export const buyerFeedbackApplyTool: LotlisterTool = {
     const live = await gateway(ctx.accountId);
     if (live.sellerKey !== preview.sellerKey) throw new Error('The connected eBay seller changed after preview');
     const { lines, alreadyLeft } = await live.awaiting();
-    const next = planned.slice(offset, offset + batchSize);
+    const next = planned.slice(offset, offset + size);
     async function apply(line: FeedbackLine) {
       if (preview!.expiresAt <= new Date()) return { orderLineId: line.orderLineId, status: 'expired' };
       const key = { sellerKey: live.sellerKey, orderLineId: line.orderLineId };
@@ -156,8 +163,9 @@ export const buyerFeedbackApplyTool: LotlisterTool = {
       if (alreadyLeft.get(line.orderLineId)?.buyer === line.buyer) return { orderLineId: line.orderLineId, status: 'already_on_ebay' };
       const current = lines.get(line.orderLineId);
       if (!current || current.buyer !== line.buyer) return { orderLineId: line.orderLineId, status: 'no_longer_eligible' };
+      const shipping = { shipping: false };
       try {
-        const excluded = await live.verifyTransaction(current);
+        const excluded = await live.verifyTransaction(current, shipping);
         if (excluded) return { orderLineId: line.orderLineId, status: 'no_longer_eligible', reason: excluded };
       } catch (error) {
         return { orderLineId: line.orderLineId, status: 'transaction_check_failed', reason: error instanceof Error ? error.message.slice(0, 300) : 'eBay transaction lookup failed' };
@@ -170,7 +178,7 @@ export const buyerFeedbackApplyTool: LotlisterTool = {
       const claim = await prisma.ebayBuyerFeedbackAttempt.createMany({ data: [{ ...key, status: 'posting' }], skipDuplicates: true });
       if (claim.count !== 1) return { orderLineId: line.orderLineId, status: 'held_for_review' };
       let feedbackId: string | null;
-      try { feedbackId = await live.post(current); }
+      try { feedbackId = await live.post(current, shipping.shipping); }
       catch (error) {
         const existing = await live.readback(line.orderLineId).catch(() => null);
         if (existing) {
@@ -195,10 +203,13 @@ export const buyerFeedbackApplyTool: LotlisterTool = {
       }
     }
     return { previewId, seller: live.seller, offset, stopped,
-      nextOffset: !stopped && offset + batchSize < planned.length ? offset + batchSize : null, outcomes };
+      nextOffset: !stopped && offset + size < planned.length ? offset + size : null, outcomes };
   },
-};
+}; }
+export const buyerFeedbackApplyTool = applyTool(false);
+export const purchaseFeedbackApplyTool = applyTool(true);
 registerTool(buyerFeedbackApplyTool);
+registerTool(purchaseFeedbackApplyTool);
 
 registerTool({
   name: 'ebay_buyer_feedback_reconcile',

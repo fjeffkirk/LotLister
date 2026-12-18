@@ -90,6 +90,7 @@ export default function SettingsPage() {
             </div>
           ) : null}
           <EbayListingDefaults />
+          <EbayBuyerFeedback purchase />
           <EbayBuyerFeedback />
         </section>
 

@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getCurrentUser } from '../../../../lib/auth';
-import { buyerFeedbackApplyTool, buyerFeedbackPreviewTool } from '../../../../lib/mcp/tools/ebay-buyer-feedback';
+import { buyerFeedbackApplyTool, buyerFeedbackPreviewTool, purchaseFeedbackApplyTool, purchaseFeedbackPreviewTool } from '../../../../lib/mcp/tools/ebay-buyer-feedback';
 
 export const runtime = 'nodejs';
 const requestSchema = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('preview') }).strict(),
-  z.object({ action: z.literal('apply'), previewId: z.string(), sellerApproved: z.literal(true), offset: z.number().int().optional() }).strict(),
+  z.object({ action: z.literal('preview'), purchase: z.boolean().optional() }).strict(),
+  z.object({ action: z.literal('apply'), purchase: z.boolean().optional(), previewId: z.string(), sellerApproved: z.literal(true), offset: z.number().int().optional() }).strict(),
 ]);
 
 export async function POST(request: Request) {
@@ -18,9 +18,9 @@ export async function POST(request: Request) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ success: false, error: 'Sign into LotLister first' }, { status: 401 });
   try {
-    const { action, ...args } = requestSchema.parse(await request.json());
+    const { action, purchase, ...args } = requestSchema.parse(await request.json());
     const ctx = { accountId: user.accountId, scopes: [] };
-    const tool = action === 'preview' ? buyerFeedbackPreviewTool : buyerFeedbackApplyTool;
+    const tool = action === 'preview' ? (purchase ? purchaseFeedbackPreviewTool : buyerFeedbackPreviewTool) : (purchase ? purchaseFeedbackApplyTool : buyerFeedbackApplyTool);
     return NextResponse.json({ success: true, data: await tool.handler(ctx, args) });
   } catch (error) {
     return NextResponse.json({ success: false, error: error instanceof Error ? error.message.slice(0, 350) : 'Feedback request not confirmed' }, { status: 400 });
