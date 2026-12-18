@@ -66,7 +66,7 @@ async function gateway(accountId: string) {
     },
     async verifyTransaction(line: FeedbackLine) {
       const xml = await call('GetItemTransactions', feedbackTransactionXml(line.orderLineId));
-      return feedbackTransactionEligibility(xml, line, seller);
+      return feedbackTransactionEligibility(xml, line, seller, Date.now(), identity.userId!);
     },
     async readback(orderLineId: string) {
       return buyerFeedbackReadback(await call('GetFeedback', feedbackReadbackXml(orderLineId)), orderLineId, [seller, identity.userId!]);

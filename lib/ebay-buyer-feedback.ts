@@ -56,26 +56,28 @@ export function confirmedFeedbackId(xml: string) {
 
 export function feedbackTransactionXml(orderLineId: string) {
   if (!validOrderLine.test(orderLineId)) throw new Error('Invalid eBay order line ID');
+  const [itemId, transactionId] = orderLineId.split('-');
   const fields = [
     'Item.ItemID', 'Item.Seller.UserID', 'TransactionArray.Transaction.CreatedDate',
     'TransactionArray.Transaction.OrderLineItemID', 'TransactionArray.Transaction.TransactionID',
     'TransactionArray.Transaction.Buyer.UserID', 'TransactionArray.Transaction.PaidTime',
     'TransactionArray.Transaction.Status.CompleteStatus',
   ];
-  return `${header('GetItemTransactions')}${fields.map(field => `<OutputSelector>${field}</OutputSelector>`).join('')}<OrderLineItemID>${orderLineId}</OrderLineItemID></GetItemTransactionsRequest>`;
+  return `${header('GetItemTransactions')}${fields.map(field => `<OutputSelector>${field}</OutputSelector>`).join('')}<ItemID>${itemId}</ItemID><TransactionID>${transactionId}</TransactionID></GetItemTransactionsRequest>`;
 }
 
-export function feedbackTransactionEligibility(xml: string, line: FeedbackLine, seller: string, now = Date.now()) {
+export function feedbackTransactionEligibility(xml: string, line: FeedbackLine, seller: string, now = Date.now(), sellerId = seller) {
   const [itemId, transactionId] = line.orderLineId.split('-');
   const item = tag(xml, 'Item');
+  const sellerNames = new Set([seller.toLowerCase(), sellerId.toLowerCase()]);
   const itemSeller = decodeXml(tag(tag(item, 'Seller'), 'UserID'));
   const rows = [...tag(xml, 'TransactionArray').matchAll(/<Transaction(?:\s[^>]*)?>([\s\S]*?)<\/Transaction>/g)].map(m => m[1]);
   const tx = rows.length === 1 ? rows[0] : '';
   if (!/<GetItemTransactionsResponse(?:\s|>)/.test(xml) || tag(item, 'ItemID') !== itemId
-    || (itemSeller && itemSeller.toLowerCase() !== seller.toLowerCase())
+    || (itemSeller && !sellerNames.has(itemSeller.toLowerCase()))
     || tag(tx, 'TransactionID') !== transactionId || tag(tx, 'OrderLineItemID') !== line.orderLineId
     || decodeXml(tag(tag(tx, 'Buyer'), 'UserID')).toLowerCase() !== line.buyer.toLowerCase()) {
-    return 'eBay transaction lookup did not confirm this exact seller-to-buyer order line';
+    throw new Error('eBay transaction lookup did not confirm this exact seller-to-buyer order line');
   }
   const created = Date.parse(tag(tx, 'CreatedDate'));
   if (!Number.isFinite(created) || created > now) return 'eBay did not confirm a valid transaction creation date';

@@ -71,6 +71,9 @@ describe('manual eBay seller-to-buyer feedback MCP', () => {
       { orderLineId: '124-0', status: 'no_longer_eligible' },
     ] });
     expect(m.lookup.mock.calls[0][0].where).toMatchObject({ userEmail: 'stable', id: batch.previewId });
+    const [, , , lookupXml] = m.call.mock.calls.find((c) => c[2] === 'GetItemTransactions')!;
+    expect(lookupXml).toContain('<ItemID>123</ItemID><TransactionID>0</TransactionID>');
+    expect(lookupXml).not.toContain('<OrderLineItemID>');
     const [, , , xml] = m.call.mock.calls.find((c) => c[2] === 'LeaveFeedback')!;
     expect(xml).toContain('<TargetUser>buyer</TargetUser>');
     expect(xml).toContain('<ItemID>123</ItemID>');
