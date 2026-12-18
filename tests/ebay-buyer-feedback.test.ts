@@ -27,7 +27,10 @@ const entry = (id: string, buyer = 'buyer') => `<Transaction><Buyer><UserID>${bu
 const purchased = '<Transaction><Item><Seller><UserID>some-seller</UserID></Seller><ItemID>901</ItemID></Item><TransactionID>7</TransactionID><OrderLineItemID>901-7</OrderLineItemID></Transaction>';
 const feed = (rows: string, pages = 1) => `<GetItemsAwaitingFeedbackResponse><Ack>Success</Ack><ItemsAwaitingFeedback><TransactionArray>${rows}</TransactionArray><PaginationResult><TotalNumberOfPages>${pages}</TotalNumberOfPages></PaginationResult></ItemsAwaitingFeedback></GetItemsAwaitingFeedbackResponse>`;
 const transaction = (id: string, created = new Date(Date.now() - 3600000).toISOString()) => `<GetItemTransactionsResponse><Ack>Success</Ack><Item><ItemID>${id}</ItemID><Seller><UserID>seller</UserID></Seller></Item><TransactionArray><Transaction><Buyer><UserID>buyer</UserID></Buyer><CreatedDate>${created}</CreatedDate><PaidTime>${created}</PaidTime><Status><CompleteStatus>Complete</CompleteStatus></Status><TransactionID>0</TransactionID><OrderLineItemID>${id}-0</OrderLineItemID></Transaction></TransactionArray></GetItemTransactionsResponse>`;
-const receipt = '<LeaveFeedbackResponse><Ack>Success</Ack><FeedbackID>845</FeedbackID></LeaveFeedbackResponse>';
+const completeSaleAck = '<CompleteSaleResponse><Ack>Success</Ack></CompleteSaleResponse>';
+const receipt = `<GetFeedbackResponse><Ack>Success</Ack><FeedbackDetailArray><FeedbackDetail><Role>Buyer</Role>
+  <OrderLineItemID>123-0</OrderLineItemID><CommentingUser>seller</CommentingUser><CommentType>Positive</CommentType>
+  <FeedbackID>845</FeedbackID><CommentText>${BUYER_FEEDBACK_COMMENT}</CommentText></FeedbackDetail></FeedbackDetailArray></GetFeedbackResponse>`;
 const response = (text: string) => ({ status: 200, text });
 
 async function call(name: string, args: Record<string, unknown>, scopes = ctx.scopes) {
@@ -65,7 +68,7 @@ describe('manual eBay seller-to-buyer feedback MCP', () => {
     expect(m.call.mock.calls.every((c) => c[2] === 'GetItemsAwaitingFeedback')).toBe(true);
     expect(await apply(batch.previewId, false)).toHaveProperty('error');
     expect(await call('ebay_buyer_feedback_apply', { previewId: batch.previewId, sellerApproved: true }, ['lotlister.read'])).toHaveProperty('error');
-    m.call.mockResolvedValueOnce(response(feed(entry('123') + entry('124', 'different-buyer')))).mockResolvedValueOnce(response(transaction('123'))).mockResolvedValueOnce(response(receipt));
+    m.call.mockResolvedValueOnce(response(feed(entry('123') + entry('124', 'different-buyer')))).mockResolvedValueOnce(response(transaction('123'))).mockResolvedValueOnce(response(completeSaleAck)).mockResolvedValueOnce(response(receipt));
     expect(await apply(batch.previewId)).toMatchObject({ nextOffset: null, outcomes: [
       { orderLineId: '123-0', status: 'posted', feedbackId: '845' },
       { orderLineId: '124-0', status: 'no_longer_eligible' },
@@ -74,27 +77,29 @@ describe('manual eBay seller-to-buyer feedback MCP', () => {
     const [, , , lookupXml] = m.call.mock.calls.find((c) => c[2] === 'GetItemTransactions')!;
     expect(lookupXml).toContain('<ItemID>123</ItemID><TransactionID>0</TransactionID>');
     expect(lookupXml).not.toContain('<OrderLineItemID>');
-    const [, , , xml] = m.call.mock.calls.find((c) => c[2] === 'LeaveFeedback')!;
+    const [, , , xml] = m.call.mock.calls.find((c) => c[2] === 'CompleteSale')!;
     expect(xml).toContain('<TargetUser>buyer</TargetUser>');
     expect(xml).toContain('<ItemID>123</ItemID>');
     expect(xml).toContain('<TransactionID>0</TransactionID>');
     expect(xml).not.toContain('<OrderLineItemID>');
     expect(xml).toContain('<CommentType>Positive</CommentType>');
-    expect(xml).not.toMatch(/ItemRating|Stars/);
+    expect(xml).toContain('<FeedbackInfo>');
+    expect(xml).not.toMatch(/<(?:Paid|Shipped|Shipment|OrderID|ItemRating|Stars)[>\s]/);
+    expect(m.call.mock.calls.find((c) => c[2] === 'GetFeedback')?.[3]).toContain('<ItemID>123</ItemID><TransactionID>0</TransactionID>');
   });
 
   it('does not retry an ambiguous write, even with overlapping manual requests', async () => {
     m.call.mockResolvedValue(response(feed(entry('123'))));
     const batch = await preview();
     m.call.mockImplementation(async (_credentials, _token, name) => {
-      if (name === 'LeaveFeedback') throw new Error('network timeout after request');
+      if (name === 'CompleteSale') throw new Error('network timeout after request');
       if (name === 'GetItemTransactions') return response(transaction('123'));
       return response(feed(entry('123')));
     });
     const both = await Promise.all([apply(batch.previewId), apply(batch.previewId)]);
     expect(both.map((x) => x.outcomes[0].status).sort()).toEqual(['held_for_review', 'unverified']);
     expect((await apply(batch.previewId)).outcomes[0].status).toBe('held_for_review');
-    expect(m.call.mock.calls.filter((c) => c[2] === 'LeaveFeedback')).toHaveLength(1);
+    expect(m.call.mock.calls.filter((c) => c[2] === 'CompleteSale')).toHaveLength(1);
   });
 
   it('excludes expired orders and stops after the first rejection without attempting later lines', async () => {
@@ -104,24 +109,23 @@ describe('manual eBay seller-to-buyer feedback MCP', () => {
     m.call.mockResolvedValueOnce(response(pending))
       .mockResolvedValueOnce(response(transaction('123', '2025-01-01T00:00:00Z')))
       .mockResolvedValueOnce(response(transaction('124')))
-      .mockResolvedValueOnce(response('<LeaveFeedbackResponse><Ack>Failure</Ack><Errors><ErrorCode>55</ErrorCode><LongMessage>Feedback was not left</LongMessage></Errors></LeaveFeedbackResponse>'));
+      .mockResolvedValueOnce(response('<CompleteSaleResponse><Ack>Failure</Ack><Errors><ErrorCode>55</ErrorCode><LongMessage>Feedback was not left</LongMessage></Errors></CompleteSaleResponse>'));
     expect(await apply(batch.previewId)).toMatchObject({ stopped: true, nextOffset: null, outcomes: [
       { orderLineId: '123-0', status: 'no_longer_eligible', reason: expect.stringContaining('60-day') },
       { orderLineId: '124-0', status: 'unverified' },
     ] });
-    expect(m.call.mock.calls.filter(c => c[2] === 'LeaveFeedback')).toHaveLength(1);
+    expect(m.call.mock.calls.filter(c => c[2] === 'CompleteSale')).toHaveLength(1);
     expect(m.claim.mock.calls[0][0].data[0].orderLineId).toBe('124-0');
   });
 
-  it('verifies a successful response lacking a receipt via exact seller-authored feedback readback', async () => {
+  it('does not count CompleteSale acknowledgement without matching feedback readback', async () => {
     m.call.mockResolvedValueOnce(response(feed(entry('123'))));
     const batch = await preview();
     m.call.mockResolvedValueOnce(response(feed(entry('123')))).mockResolvedValueOnce(response(transaction('123')))
-      .mockResolvedValueOnce(response('<LeaveFeedbackResponse><Ack>Success</Ack></LeaveFeedbackResponse>'))
-      .mockResolvedValueOnce(response(`<GetFeedbackResponse><Ack>Success</Ack><FeedbackDetailArray><FeedbackDetail><Role>Buyer</Role>
-        <OrderLineItemID>123-0</OrderLineItemID><CommentingUser>seller</CommentingUser><CommentType>Positive</CommentType>
-        <FeedbackID>845</FeedbackID><CommentText>${BUYER_FEEDBACK_COMMENT}</CommentText></FeedbackDetail></FeedbackDetailArray></GetFeedbackResponse>`));
-    expect(await apply(batch.previewId)).toMatchObject({ stopped: false, outcomes: [{ status: 'posted', feedbackId: '845' }] });
+      .mockResolvedValueOnce(response(completeSaleAck))
+      .mockResolvedValueOnce(response(receipt.replace('<CommentingUser>seller</CommentingUser>', '<CommentingUser>someone-else</CommentingUser>')));
+    expect(await apply(batch.previewId)).toMatchObject({ stopped: true, outcomes: [{ status: 'unverified' }] });
+    expect(m.call.mock.calls.filter(c => c[2] === 'CompleteSale')).toHaveLength(1);
   });
 
   it('refuses an unverified seller before fetching eBay order lines', async () => {

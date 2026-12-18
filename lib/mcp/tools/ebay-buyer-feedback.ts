@@ -5,8 +5,8 @@ import {
   parseVerifyAddItemResponse, tradingCall,
 } from '../../ebay';
 import {
-  awaitingFeedbackXml, BUYER_FEEDBACK_COMMENT, buyerFeedbackReadback, confirmedFeedbackId, feedbackReadbackXml,
-  FEEDBACK_MAX_PAGES, feedbackTransactionEligibility, feedbackTransactionXml, leaveBuyerFeedbackXml, parseAwaitingFeedback, type FeedbackLine,
+  awaitingFeedbackXml, BUYER_FEEDBACK_COMMENT, buyerFeedbackReadback, completeSaleFeedbackXml, feedbackReadbackXml,
+  FEEDBACK_MAX_PAGES, feedbackTransactionEligibility, feedbackTransactionXml, parseAwaitingFeedback, type FeedbackLine,
 } from '../../ebay-buyer-feedback';
 import prisma from '../../prisma';
 import { registerTool, type LotlisterTool } from '../registry';
@@ -72,13 +72,11 @@ async function gateway(accountId: string) {
       return buyerFeedbackReadback(await call('GetFeedback', feedbackReadbackXml(orderLineId)), orderLineId, [seller, identity.userId!]);
     },
     async post(line: FeedbackLine) {
-      const result = await call('LeaveFeedback', leaveBuyerFeedbackXml(line));
-      try { return confirmedFeedbackId(result); }
-      catch {
-        const verified = await this.readback(line.orderLineId);
-        if (verified?.matchesComment) return verified.feedbackId;
-        throw new Error('eBay acknowledged the call but did not return a receipt or matching feedback record');
-      }
+      const result = await call('CompleteSale', completeSaleFeedbackXml(line));
+      if (!/<CompleteSaleResponse(?:\s|>)/.test(result)) throw new Error('Unexpected eBay feedback response');
+      const verified = await this.readback(line.orderLineId);
+      if (verified?.matchesComment) return verified.feedbackId;
+      throw new Error('eBay acknowledged CompleteSale but did not return a matching feedback record');
     },
   };
 }

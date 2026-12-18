@@ -17,6 +17,5 @@ Eligibility comes from eBay's GetItemsAwaitingFeedback feed, filtered to
 seller-to-buyer order lines. LotLister checks token identity and verifies that
 each exact line and buyer remain eligible before writing, including the eBay
 transaction creation date and 60-day limit. The batch stops when eBay cannot
-confirm a write or verify the transaction lookup. Only receipts with an
-eBay FeedbackID count as posted. A line with an ambiguous write stays on hold
+confirm a write or verify the transaction lookup. Only exact seller-authored eBay feedback readback with a FeedbackID counts as posted. The write uses CompleteSale with FeedbackInfo only; it never sends payment, shipment or tracking fields. A line with an ambiguous write stays on hold
 rather than risking a duplicate; verify that line manually in eBay Seller Hub.

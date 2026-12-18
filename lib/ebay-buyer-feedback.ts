@@ -40,18 +40,11 @@ export function parseAwaitingFeedback(xml: string, seller: string) {
   return { totalPages: Number(totalPages), lines, excluded };
 }
 
-export function leaveBuyerFeedbackXml(line: FeedbackLine) {
+export function completeSaleFeedbackXml(line: FeedbackLine) {
   if (!validOrderLine.test(line.orderLineId) || !validBuyer.test(line.buyer)) throw new Error('Invalid eBay feedback target');
   const [itemId, transactionId] = line.orderLineId.split('-');
-  return `${header('LeaveFeedback')}<CommentText>${xmlEscape(BUYER_FEEDBACK_COMMENT)}</CommentText><CommentType>Positive</CommentType><ItemID>${itemId}</ItemID><TargetUser>${xmlEscape(line.buyer)}</TargetUser><TransactionID>${transactionId}</TransactionID></LeaveFeedbackRequest>`;
-}
-
-export function confirmedFeedbackId(xml: string) {
-  const feedbackId = tag(xml, 'FeedbackID');
-  if (!/<LeaveFeedbackResponse(?:\s|>)/.test(xml) || !/^\d{1,24}$/.test(feedbackId)) {
-    throw new Error('eBay did not return a valid feedback receipt');
-  }
-  return feedbackId;
+  // Official sample "Leave Feedback" does not include any payment, shipment or order-status fields.
+  return `${header('CompleteSale')}<FeedbackInfo><CommentText>${xmlEscape(BUYER_FEEDBACK_COMMENT)}</CommentText><CommentType>Positive</CommentType><TargetUser>${xmlEscape(line.buyer)}</TargetUser></FeedbackInfo><ItemID>${itemId}</ItemID><TransactionID>${transactionId}</TransactionID></CompleteSaleRequest>`;
 }
 
 export function feedbackTransactionXml(orderLineId: string) {
@@ -91,7 +84,8 @@ export function feedbackTransactionEligibility(xml: string, line: FeedbackLine, 
 
 export function feedbackReadbackXml(orderLineId: string) {
   if (!validOrderLine.test(orderLineId)) throw new Error('Invalid eBay order line ID');
-  return `${header('GetFeedback')}<DetailLevel>ReturnAll</DetailLevel><OrderLineItemID>${orderLineId}</OrderLineItemID></GetFeedbackRequest>`;
+  const [itemId, transactionId] = orderLineId.split('-');
+  return `${header('GetFeedback')}<DetailLevel>ReturnAll</DetailLevel><ItemID>${itemId}</ItemID><TransactionID>${transactionId}</TransactionID></GetFeedbackRequest>`;
 }
 
 export function buyerFeedbackReadback(xml: string, orderLineId: string, sellerNames: string[]) {
