@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { exclusion, getBestOfferXml, isDesired, parseBestOfferXml, reviseBestOfferXml } from '../lib/ebay-best-offer';
+import { cardBestOfferPolicy, exclusion, getBestOfferXml, isDesired, parseBestOfferXml, reviseBestOfferXml } from '../lib/ebay-best-offer';
 
 const id = '123456789012';
 const xml = (price = '19.99', enabled = 'true', category = '261328', status = 'Active') => `
@@ -34,6 +34,13 @@ describe('eBay Best Offer', () => {
     expect(isDesired(parseBestOfferXml(xml('19.99', 'false'), id), disable)).toBe(true);
     expect(isDesired(before, minimum)).toBe(false);
     expect(isDesired({ ...before, minimum: 800 }, minimum)).toBe(true);
+  });
+
+  it('disables below $20 and rounds an 80 percent minimum up to the cent', () => {
+    expect(cardBestOfferPolicy(1999, 2000, 2000, true)).toEqual({ action: 'disable' });
+    expect(cardBestOfferPolicy(2000, 2000, 2000, false)).toEqual({ action: 'minimum', minimumCents: 1600 });
+    expect(cardBestOfferPolicy(2499, 2000, 2000, true)).toEqual({ action: 'enableMinimum', minimumCents: 2000 });
+    expect(cardBestOfferPolicy(5499, 2000, 2000, false)).toEqual({ action: 'minimum', minimumCents: 4400 });
   });
 
   it('checks the listing identifier, owner, and confirmed USD currency', () => {
