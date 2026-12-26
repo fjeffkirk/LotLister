@@ -7,6 +7,7 @@ import './ebay';
 import './ebay-best-offer';
 import './ebay-buyer-feedback';
 import './ebay-listings';
+import './ebay-variant-revision';
 import './etsy';
 import './etsy-products';
 import './etsy-listings';
