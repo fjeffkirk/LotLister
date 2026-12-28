@@ -76,6 +76,26 @@ describe('LotLister live offer MCP workflow', () => {
     expect(await apply(ctx, { previewId, sellerApproved: true })).toMatchObject({ outcomes: [{ status: 'skipped', reason: expect.stringMatching(/changed since preview/) }] });
     expect(m.tradingCall.mock.calls.map(call => call[2])).toEqual(['GetItem', 'GetItem']);
   });
+  it('applies a single ratio rule to both sides of the cutoff without touching products', async () => {
+    const example = { title: 'Example', currency: 'USD', format: 'FixedPriceItem', variations: [] };
+    const atCutoff = '267000000020';
+    const product = '267000000021';
+    m.listingPage.mockResolvedValue({ hasMore: false, cursor: null, listings: [
+      { ...example, itemId: id, price: 19.99 },
+      { ...example, itemId: atCutoff, price: 20 },
+      { ...example, itemId: product, price: 23.99 },
+    ] });
+    m.tradingCall.mockResolvedValueOnce(item('19.99', '5.00'))
+      .mockResolvedValueOnce({ status: 200, text: item('20.00', '5.00').text.replace(id, atCutoff) })
+      .mockResolvedValueOnce({ status: 200, text: item('23.99', '5.00').text.replace(id, product).replace('261328', '183051') });
+    const p = await preview(ctx, { action: 'cardPolicy', underPrice: 20, percentBelowPrice: 20 });
+    expect(p).toMatchObject({ changes: [
+      { listingId: id, after: { bestOfferEnabled: false } },
+      { listingId: atCutoff, after: { bestOfferEnabled: true, autoDeclineMinimum: 16 } },
+    ], exclusions: [{ listingId: product, reason: expect.stringMatching(/category/) }] });
+    expect(m.createMany.mock.calls[0][0].data).toHaveLength(2);
+    expect(m.tradingCall.mock.calls.every(call => call[2] === 'GetItem')).toBe(true);
+  });
   it('does not expose or edit a listing owned by another seller', async () => {
     m.tradingCall.mockResolvedValueOnce(item('19.99', '5.00', 'another-seller'));
     expect(await preview(ctx, { action: 'disable', underPrice: 20 })).toMatchObject({ previewId: null, changes: [], exclusions: [{ reason: expect.stringMatching(/does not belong/) }] });

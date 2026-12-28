@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { getEbayCredentials, getValidEbayAccessToken, parseVerifyAddItemResponse, tradingCall } from '../../ebay';
 import {
-  exclusion, getBestOfferXml, isDesired, parseBestOfferXml, reviseBestOfferXml,
+  cardBestOfferPolicy, exclusion, getBestOfferXml, isDesired, parseBestOfferXml, reviseBestOfferXml,
   type OfferChange, type OfferSnapshot,
 } from '../../ebay-best-offer';
 import { centsFromUsd, isFixedPriceFormat } from '../../ebay-price';
@@ -12,7 +12,9 @@ import { registerTool } from '../registry';
 
 const PRICE_LIMIT = 100_000;
 const amount = z.number().positive().max(PRICE_LIMIT).refine((v) => centsFromUsd(v) / 100 === v, 'Use up to two decimal places');
+const cursorArg = z.string().regex(/^[1-9]\d{0,4}$/).optional();
 const previewArgs = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('cardPolicy'), underPrice: amount, percentBelowPrice: z.number().positive().lt(100).refine(p => centsFromUsd(p) / 100 === p), enableOffers: z.boolean().optional(), cursor: cursorArg }).strict(),
   z.object({ action: z.literal('disable'), underPrice: amount, cursor: z.string().regex(/^[1-9]\d{0,4}$/).optional() }).strict(),
   z.object({ action: z.literal('minimum'), minimum: amount, underPrice: amount, cursor: z.string().regex(/^[1-9]\d{0,4}$/).optional() }).strict(),
 ]);
@@ -58,14 +60,16 @@ function errorMessage(error: unknown) {
 
 registerTool({
   name: 'ebay_best_offer_preview',
-  description: 'Preview live Best Offer changes for active USD fixed-price trading card singles strictly below underPrice. Use action disable to turn off Best Offer or action minimum with a USD minimum to decline offers below that amount on cards that already have Best Offer enabled. Fetch all pages using cursor until hasMore is false. Report exclusions. Present the exact proposed changes before applying; each page with changes has its own previewId. Never change prices, shipping, quantity, auto-accept, or drafts.',
+  description: 'Preview live Best Offer changes for active USD fixed-price trading card singles strictly below underPrice. Use action disable to turn off Best Offer or action minimum with a USD minimum on cards whose offers are already on. For cards-only both sides of a cutoff, use action cardPolicy with underPrice and percentBelowPrice: below the cutoff offers are disabled; at or above it the offer minimum is based on each current listing price. With cardPolicy, enableOffers true also turns offers on at or above the cutoff; omit unless authorized. Fetch all pages using cursor until hasMore is false. Report exclusions. Present the exact proposed changes before applying; each page with changes has its own previewId. Never change prices, shipping, quantity, auto-accept, or drafts.',
   effect: 'read',
   inputSchema: {
     type: 'object',
     properties: {
-      action: { type: 'string', enum: ['disable', 'minimum'] },
-      underPrice: { type: 'number', exclusiveMinimum: 0, maximum: PRICE_LIMIT, description: 'Exclusive item price ceiling in USD. 20 excludes $20.00.' },
+      action: { type: 'string', enum: ['disable', 'minimum', 'cardPolicy'] },
+      underPrice: { type: 'number', exclusiveMinimum: 0, maximum: PRICE_LIMIT, description: 'USD cutoff. For cardPolicy, 20 disables offers under $20 and sets the percentage minimum at $20 or above. For other actions this is an exclusive price ceiling.' },
       minimum: { type: 'number', exclusiveMinimum: 0, description: 'USD auto-decline threshold; required only for action minimum.' },
+      percentBelowPrice: { type: 'number', exclusiveMinimum: 0, exclusiveMaximum: 100, description: 'Required for cardPolicy. 20 means reject offers below 80% of each item price.' },
+      enableOffers: { type: 'boolean', description: 'cardPolicy only: enable Best Offer on eligible cards at or above the cutoff if currently off. Default false.' },
       cursor: { type: 'string', description: 'Pass the exact cursor from the last page, with all other arguments unchanged.' },
     },
     required: ['action', 'underPrice'],
@@ -74,42 +78,45 @@ registerTool({
   async handler(ctx, args) {
     const input = previewArgs.parse(args);
     const underCents = centsFromUsd(input.underPrice);
-    const change: OfferChange = input.action === 'disable' ? { action: 'disable' } : { action: 'minimum', minimumCents: centsFromUsd(input.minimum) };
-    if (change.action === 'minimum' && change.minimumCents >= underCents) throw new Error('Minimum must be below the price ceiling');
+    const fixedChange: OfferChange | null = input.action === 'cardPolicy' ? null : input.action === 'disable' ? { action: 'disable' } : { action: 'minimum', minimumCents: centsFromUsd(input.minimum) };
+    if (fixedChange?.action === 'minimum' && fixedChange.minimumCents >= underCents) throw new Error('Minimum must be below the price ceiling');
     const page = await listActiveListingPage(ctx.accountId, { cursor: input.cursor, limit: 30 });
     const live = await gateway(ctx.accountId);
-    const candidates = page.listings.filter(item => item.currency === 'USD' && item.price > 0 && centsFromUsd(item.price) < underCents
+    const candidates = page.listings.filter(item => item.currency === 'USD' && item.price > 0 && (input.action === 'cardPolicy' || centsFromUsd(item.price) < underCents)
       && isFixedPriceFormat(item.format) && !item.variations.length);
-    const result: Array<{ itemId: string; title: string; reason: string; before?: OfferSnapshot }> = [];
+    const result: Array<{ itemId: string; title: string; reason: string; before?: OfferSnapshot; change?: OfferChange; ceiling?: number }> = [];
     for (let i = 0; i < candidates.length; i += 6) {
       result.push(...await Promise.all(candidates.slice(i, i + 6).map(async listing => {
         const base = { itemId: listing.itemId, title: listing.title };
         try {
           const before = await live.read(listing.itemId);
-          const reason = exclusion(before, change, underCents);
+          const change = input.action === 'cardPolicy'
+            ? cardBestOfferPolicy(before.price, underCents, centsFromUsd(input.percentBelowPrice), input.enableOffers === true && before.enabled === false)
+            : fixedChange!;
+          const ceiling = input.action === 'cardPolicy' && change.action !== 'disable' ? 2_000_000_000 : underCents;
+          const reason = exclusion(before, change, ceiling);
           if (reason) return { ...base, reason };
           if (isDesired(before, change)) return { ...base, reason: 'Already matches', before: undefined };
-          return { ...base, title: before.title, reason: '', before };
+          return { ...base, title: before.title, reason: '', before, change, ceiling };
         } catch (error) {
           return { ...base, reason: errorMessage(error) };
         }
       })));
     }
-    const changes = result.flatMap(row => row.before ? [{ ...row, before: row.before }] : []);
+    const changes = result.flatMap(row => row.before && row.change && row.ceiling != null ? [{ ...row, before: row.before, change: row.change, ceiling: row.ceiling }] : []);
     const previewId = changes.length ? `offer_${randomBytes(16).toString('hex')}` : null;
-    const minimum = change.action === 'minimum' ? change.minimumCents : null;
     const expiresAt = new Date(Date.now() + 2 * 60 * 60 * 1000);
     if (previewId) await prisma.ebayBestOfferPreviewLine.createMany({ data: changes.map(row => ({
       previewId, userEmail: ctx.accountId, itemId: row.itemId, title: row.title,
       before: { ...row.before, identity: live.identity },
-      action: change.action, minimum, underCents, expiresAt,
+      action: row.change.action, minimum: row.change.action === 'disable' ? null : row.change.minimumCents, underCents: row.ceiling, expiresAt,
     })) });
     return {
       previewId, expiresAt: previewId ? expiresAt.toISOString() : null, scanned: page.listings.length,
       cursor: page.cursor, hasMore: page.hasMore, underPrice: input.underPrice,
       changes: changes.map(row => ({ listingId: row.itemId, title: row.title, price: row.before.price / 100,
         before: publicState(row.before),
-        after: change.action === 'disable' ? { bestOfferEnabled: false } : { bestOfferEnabled: true, autoDeclineMinimum: change.minimumCents / 100 },
+        after: row.change.action === 'disable' ? { bestOfferEnabled: false } : { bestOfferEnabled: true, autoDeclineMinimum: row.change.minimumCents / 100 },
       })),
       exclusions: result.filter(row => !row.before).map(row => ({ listingId: row.itemId, title: row.title, reason: row.reason })),
     };
@@ -144,7 +151,9 @@ registerTool({
       const claimed = await db.updateMany({ where: { ...pendingWhere, id: row.id }, data: { status: 'applying' } });
       if (claimed.count !== 1) continue;
       const before = row.before as unknown as OfferSnapshot & { identity: string };
-      const change = row.action === 'disable' ? { action: 'disable' as const } : { action: 'minimum' as const, minimumCents: row.minimum ?? 0 };
+      const change: OfferChange = row.action === 'disable' ? { action: 'disable' } : {
+        action: row.action === 'enableMinimum' ? 'enableMinimum' : 'minimum', minimumCents: row.minimum ?? 0,
+      };
       let status = 'skipped';
       let reason: string | null = null;
       let writeAttempted = false;
@@ -153,6 +162,7 @@ registerTool({
         const current = await live.read(row.itemId);
         const invalid = exclusion(current, change, row.underCents);
         if (invalid) reason = invalid;
+        else if (current.price !== before.price) reason = 'Listing price changed since preview; make a fresh preview';
         else if (isDesired(current, change)) { status = 'verified'; reason = 'Already matches at readback'; }
         else if (!sameSnapshot(current, before)) reason = 'Listing changed since preview; make a fresh preview';
         else {

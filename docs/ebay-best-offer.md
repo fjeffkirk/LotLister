@@ -28,3 +28,10 @@ API. No price, shipping, listing state, or publication fields are sent.
 Apply requires the existing `lotlister.prices` scope. After merging and deploying,
 refresh the connector tool list. Use a read-only preview first. A production
 revision should be made only on an explicitly approved listing or batch.
+
+To preview both rules in one scan, use
+`{"action":"cardPolicy","underPrice":20,"percentBelowPrice":20}`. This switches
+offers off below $20 and calculates the minimum at or above $20 (rounded up to
+the next cent if needed). Add `"enableOffers":true` only if the seller wants
+offers enabled on eligible listings where they were off. eBay listings with a
+conflicting auto-accept value are flagged rather than having that value edited.
