@@ -186,18 +186,16 @@ function ImageCell(props: ICellRendererParams<CardItemWithImages>) {
     );
   }
   return (
-    <div className="relative flex items-center py-1 cursor-pointer group">
+    <div className="relative flex items-center gap-1 cursor-pointer">
       {images.slice(0, 2).map((img, idx) => (
         <div
           key={img.id}
-          className={`w-10 h-10 rounded-lg overflow-hidden flex-shrink-0 bg-surface-800 ring-1 ring-black/40 shadow-md transition-transform duration-200 ${
-            idx === 1 ? '-ml-4 rotate-6 group-hover:rotate-12 group-hover:translate-x-1' : '-rotate-2 group-hover:-rotate-6'
-          }`}
+          className="w-10 h-10 rounded overflow-hidden flex-shrink-0 bg-surface-900 ring-1 ring-white/10"
         >
-          <img src={imagePathToBrowserSrc(img.thumbPath || img.originalPath)} alt={`Image ${idx + 1}`} className="w-full h-full object-cover" loading="lazy" />
+          <img src={imagePathToBrowserSrc(img.thumbPath || img.originalPath)} alt={idx === 0 ? "Front" : "Back"} className="w-full h-full object-contain" loading="lazy" />
         </div>
       ))}
-      {images.length > 2 && <span className="ml-1.5 text-[11px] text-surface-400">+{images.length - 2}</span>}
+      {images.length > 2 && <span className="absolute right-0 bottom-1 rounded bg-black/80 px-1 text-[10px] leading-4 text-white">+{images.length - 2}</span>}
     </div>
   );
 }
@@ -569,8 +567,8 @@ export default function CardGrid({
         headerName: 'Photos*',
         colId: 'images',
         field: 'images',
-        width: 100,
-        maxWidth: 100,
+        width: 112,
+        maxWidth: 112,
         cellDataType: false,
         cellRenderer: ImageCell,
         sortable: false,

@@ -128,7 +128,7 @@ export default function DraftReview({
                 Select unflagged ({clear.length})
               </button>
             )}
-            {onPhotos && <button className="dr-switch" title="Review and rotate photos" aria-label="Review and rotate photos"
+            {onPhotos && <button className="flex min-w-8 items-center justify-center gap-1.5 border border-white/15" title="Review and rotate photos" aria-label="Review and rotate photos"
               onClick={() => onPhotos('')} disabled={busy}>
               <ImageIcon size={15} /><span className="hidden md:inline">Photos</span>
             </button>}

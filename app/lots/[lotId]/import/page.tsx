@@ -71,7 +71,7 @@ const DraggableImage = memo(function DraggableImage({
       <img
         src={fileData.url}
         alt={fileData.file.name}
-        className={`w-full h-full object-cover pointer-events-none ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
+        className={`w-full h-full object-contain pointer-events-none ${isLoaded ? 'opacity-100' : 'opacity-0'}`}
         draggable={false}
         onLoad={() => setIsLoaded(true)}
       />

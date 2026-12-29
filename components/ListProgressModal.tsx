@@ -90,7 +90,7 @@ export default function ListProgressModal({ run, thumbs, onClose }: ListProgress
                     <img
                       src={thumbs[item.cardId]}
                       alt=""
-                      className="w-9 h-12 rounded object-cover bg-surface-800 flex-shrink-0"
+                      className="w-9 h-12 rounded object-contain bg-surface-800 flex-shrink-0"
                     />
                   )}
                   <div className="min-w-0 flex-1">

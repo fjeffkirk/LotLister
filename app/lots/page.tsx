@@ -341,7 +341,7 @@ function Mosaic({ thumbnails }: { thumbnails: string[] }) {
     <div className={`absolute inset-0 grid gap-0.5 ${layout}`}>
       {thumbnails.map((src, i) => (
         <div key={src + i} className={`relative overflow-hidden bg-surface-800 ${thumbnails.length === 3 && i === 0 ? 'row-span-2' : ''}`}>
-          <img src={src} alt="" loading="lazy" className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105" />
+          <img src={src} alt="" loading="lazy" className="w-full h-full object-contain" />
         </div>
       ))}
     </div>

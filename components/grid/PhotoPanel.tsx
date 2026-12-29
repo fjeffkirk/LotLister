@@ -124,7 +124,7 @@ export default function PhotoPanel({ card, onClose }: { card: CardItemWithImages
                     i === index ? 'ring-primary-400' : 'ring-transparent opacity-60 hover:opacity-100'
                   }`}
                 >
-                  <img src={imagePathToBrowserSrc(img.thumbPath || img.originalPath)} alt="" className="w-full h-full object-cover" />
+                  <img src={imagePathToBrowserSrc(img.thumbPath || img.originalPath)} alt="" className="w-full h-full object-contain" />
                 </button>
               ))}
             </div>

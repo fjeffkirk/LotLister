@@ -8,6 +8,7 @@
  * fields the File Exchange CSV already uses.
  */
 
+import { randomBytes } from 'node:crypto';
 import { CardImage, CardItem, ExportProfile } from '@prisma/client';
 import prisma from './prisma';
 import { imagePathToEbayPicUrl, isAbsoluteImageUrl } from './imageUrls';
@@ -874,6 +875,33 @@ function queueCard(card: CardWithImages, profile: ExportProfile): EbayListQueueC
   };
 }
 
+// Direct website listings have no preview. Reserve one attempt key per lot
+// and card so retries reuse the same eBay UUID. Lock the same row as photo
+// rotation and preview publishing only until the creating claim is visible.
+async function claimDirectEbayListing(userEmail: string, card: CardWithImages) {
+  const { id: cardId, lotId } = card;
+  const previewId = `direct-ebay:${lotId}`;
+  return prisma.$transaction(async tx => {
+    const locked = await tx.$queryRaw<{ id: string }[]>`
+      SELECT c.id FROM "CardItem" c JOIN "Lot" l ON l.id = c."lotId"
+      WHERE c.id = ${cardId} AND c."lotId" = ${lotId} AND l."userEmail" = ${userEmail}
+        AND c."updatedAt" = ${card.updatedAt.toISOString()}::timestamp
+        AND NOT c."needsReview" AND c."ebayItemId" IS NULL FOR UPDATE OF c`;
+    if (!locked.length) return null;
+    const active = await tx.cardListingAttempt.findFirst({
+      where: { cardId, marketplace: 'ebay', status: { in: ['creating', 'listed'] } },
+      select: { id: true },
+    });
+    if (active) return null;
+    return tx.cardListingAttempt.upsert({
+      where: { previewId_cardId: { previewId, cardId } },
+      create: { previewId, cardId, marketplace: 'ebay', uuid: randomBytes(16).toString('hex'), status: 'creating' },
+      update: { status: 'creating', error: null },
+      select: { id: true, uuid: true },
+    });
+  });
+}
+
 export async function listLotOnEbay(options: {
   userEmail: string;
   cards: CardWithImages[];
@@ -952,23 +980,36 @@ export async function listLotOnEbay(options: {
     const { card, index } = ready[i];
     const title = generateTitle(card).slice(0, 80);
     onEvent?.({ type: 'sending', cardId: card.id, index: i + 1, total: ready.length });
-    const built = buildAddItemXml(card, profile, imageBaseUrl, index, clientTzOffsetMinutes);
-
-    if ('error' in built) {
-      results.push({ cardId: card.id, title, success: false, error: built.error });
+    const claim = await claimDirectEbayListing(userEmail, card);
+    if (!claim) {
+      results.push({ cardId: card.id, title, success: false,
+        error: 'Card changed or is already being listed. Refresh the lot and check its photos.' });
     } else {
-      const outcome = await addItem(creds, accessToken, built.xml);
+      const markFailed = (error: string) => prisma.cardListingAttempt.update({
+        where: { id: claim.id }, data: { status: 'failed', error },
+      });
+      let outcome: Awaited<ReturnType<typeof addItem>>;
+      try {
+        const built = buildAddItemXml(card, profile, imageBaseUrl, index, clientTzOffsetMinutes, claim.uuid);
+        outcome = 'error' in built ? { ok: false, error: built.error } : await addItem(creds, accessToken, built.xml);
+      } catch (error) {
+        await markFailed('Could not confirm the listing with eBay.');
+        throw error;
+      }
       if (outcome.ok && outcome.itemId) {
         const listingUrl = `https://www.ebay.com/itm/${outcome.itemId}`;
-        await prisma.cardItem.update({
-          where: { id: card.id },
-          data: {
-            ebayItemId: outcome.itemId,
-            ebayListedAt: new Date(),
-            status: 'Exported',
-            listings: listingUrl,
-          },
-        });
+        // If the local commit fails after eBay accepted, keep the claim in
+        // place until reconciled instead of permitting rotation or a duplicate.
+        await prisma.$transaction([
+          prisma.cardListingAttempt.update({
+            where: { id: claim.id },
+            data: { status: 'listed', listingId: outcome.itemId, url: listingUrl, error: null },
+          }),
+          prisma.cardItem.update({
+            where: { id: card.id },
+            data: { ebayItemId: outcome.itemId, ebayListedAt: new Date(), status: 'Exported', listings: listingUrl },
+          }),
+        ]);
         results.push({
           cardId: card.id,
           title,
@@ -977,6 +1018,7 @@ export async function listLotOnEbay(options: {
           listingUrl,
         });
       } else {
+        await markFailed(outcome.error || 'eBay rejected this listing');
         results.push({
           cardId: card.id,
           title,

@@ -64,7 +64,7 @@ export default function MobileCardList({ cards, lotListingType, searchText, onCa
               <button onClick={() => setOpenId(card.id)} className="w-full panel flex items-center gap-3 p-2.5 text-left active:scale-[0.99] transition-transform">
                 <span className="w-14 h-14 rounded-lg overflow-hidden bg-surface-800 flex items-center justify-center flex-shrink-0">
                   {thumb ? (
-                    <img src={imagePathToBrowserSrc(thumb.thumbPath || thumb.originalPath)} alt="" className="w-full h-full object-cover" loading="lazy" />
+                    <img src={imagePathToBrowserSrc(thumb.thumbPath || thumb.originalPath)} alt="" className="w-full h-full object-contain" loading="lazy" />
                   ) : (
                     <ImageIcon size={20} className="text-surface-500" />
                   )}
