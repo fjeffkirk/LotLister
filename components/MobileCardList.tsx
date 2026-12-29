@@ -31,13 +31,14 @@ interface MobileCardListProps {
   lotListingType: string;
   searchText: string;
   onCardsChange: (updates: { id: string; data: Record<string, unknown> }[]) => void;
+  onReview: (cardId: string) => void;
   onCloneCard: (cardId: string) => void;
   onDeleteCard: (cardId: string) => void;
   notify: (message: string) => void;
 }
 
 /** Phone layout: a stacked list of cards; tapping one opens a full-screen editor. */
-export default function MobileCardList({ cards, lotListingType, searchText, onCardsChange, onCloneCard, onDeleteCard, notify }: MobileCardListProps) {
+export default function MobileCardList({ cards, lotListingType, searchText, onCardsChange, onReview, onCloneCard, onDeleteCard, notify }: MobileCardListProps) {
   const [openId, setOpenId] = useState<string | null>(null);
 
   const visible = useMemo(() => {
@@ -105,6 +106,7 @@ export default function MobileCardList({ cards, lotListingType, searchText, onCa
           onNext={openIndex < visible.length - 1 ? () => setOpenId(visible[openIndex + 1].id) : undefined}
           onClose={() => setOpenId(null)}
           onChange={(data) => onCardsChange([{ id: openCard.id, data }])}
+          onReview={() => onReview(openCard.id)}
           onClone={() => onCloneCard(openCard.id)}
           onDelete={() => {
             setOpenId(null);
@@ -125,6 +127,7 @@ function CardSheet({
   onNext,
   onClose,
   onChange,
+  onReview,
   onClone,
   onDelete,
   notify,
@@ -136,6 +139,7 @@ function CardSheet({
   onNext?: () => void;
   onClose: () => void;
   onChange: (data: Record<string, unknown>) => void;
+  onReview: () => void;
   onClone: () => void;
   onDelete: () => void;
   notify: (message: string) => void;
@@ -372,10 +376,7 @@ function CardSheet({
           </Field>
 
           {cardNeedsReview(card) && !card.ebayItemId && !card.etsyListingId && (
-            <div className="rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-sm text-amber-100">
-              <p>ChatGPT filled this card. Check every field and photo before approving it for listing.</p>
-              <button onClick={() => onChange({ needsReview: false })} className="btn btn-primary btn-sm mt-2">Approve card</button>
-            </div>
+            <button onClick={onReview} className="btn btn-primary w-full">Review draft</button>
           )}
 
           <div className="flex gap-2 pt-2">

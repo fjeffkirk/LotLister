@@ -1,9 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useState } from 'react';
-import { CardItemWithImages } from '../lib/types';
-import { readPriceComps, readReviewNotes, reviewFlags } from '../lib/card-drafts';
-import { conditionShortLabel, graderShortLabel, GRADED_CONDITION_TYPE } from '../lib/card-fields';
+import { useEffect, useState } from 'react';
 
 interface PreviewItem {
   cardId: string;
@@ -30,52 +27,18 @@ export interface ActiveListingPreview {
 
 interface CardReviewPanelProps {
   lotId: string;
-  cards: CardItemWithImages[];
-  lotListingType?: string | null;
   highlightPreviewId?: string | null;
-  onCardsUpdated: () => Promise<void> | void;
-  onCellChange: (cardId: string, field: string, value: unknown) => Promise<void> | void;
   notify: (message: string) => void;
 }
 
 export default function CardReviewPanel({
   lotId,
-  cards,
-  lotListingType,
   highlightPreviewId,
-  onCardsUpdated,
-  onCellChange,
   notify,
 }: CardReviewPanelProps) {
-  const reviewCards = useMemo(
-    () =>
-      cards
-        .map((card, index) => ({ card, row: index + 1 }))
-        .filter(({ card }) => card.needsReview && !card.ebayItemId && !card.etsyListingId),
-    [cards]
-  );
-
-  const [expanded, setExpanded] = useState(true);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
-  const [approving, setApproving] = useState(false);
   const [previews, setPreviews] = useState<ActiveListingPreview[]>([]);
   const [previewSelection, setPreviewSelection] = useState<Record<string, Set<string>>>({});
   const [busyPreviewId, setBusyPreviewId] = useState<string | null>(null);
-
-  // Sync selectedIds when reviewCards change (keep valid selections, default-select cards with no blockers)
-  useEffect(() => {
-    setSelectedIds((prev) => {
-      const valid = new Set(reviewCards.map(({ card }) => card.id));
-      const next = new Set([...prev].filter((id) => valid.has(id)));
-      if (next.size === 0 && reviewCards.length > 0) {
-        for (const { card } of reviewCards) {
-          const flags = reviewFlags(card, lotListingType);
-          if (!flags.some((f) => f.level === 'blocker')) next.add(card.id);
-        }
-      }
-      return next;
-    });
-  }, [reviewCards, lotListingType]);
 
   const loadPreviews = async () => {
     try {
@@ -104,37 +67,6 @@ export default function CardReviewPanel({
     loadPreviews();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lotId, highlightPreviewId]);
-
-  const toggleRow = (id: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
-  };
-
-  const approveSelectedDrafts = async (applySuggestedPrices = false) => {
-    const ids = [...selectedIds];
-    if (ids.length === 0) return;
-    setApproving(true);
-    try {
-      const res = await fetch(`/api/lots/${lotId}/approve`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cardIds: ids, applySuggestedPrices }),
-      });
-      const json = await res.json();
-      if (!json.success) throw new Error(json.error || 'Approval failed');
-      notify(`Approved ${json.data.approvedCount} selected ${json.data.approvedCount === 1 ? 'card' : 'cards'}`);
-      setSelectedIds(new Set());
-      await onCardsUpdated();
-    } catch (err) {
-      notify(err instanceof Error ? err.message : 'Failed to approve selected cards');
-    } finally {
-      setApproving(false);
-    }
-  };
 
   const togglePreviewCard = (previewId: string, cardId: string) => {
     setPreviewSelection((prev) => {
@@ -169,7 +101,7 @@ export default function CardReviewPanel({
     }
   };
 
-  if (reviewCards.length === 0 && previews.length === 0) return null;
+  if (previews.length === 0) return null;
 
   return (
     <div className="mb-3 space-y-3">
@@ -322,164 +254,6 @@ export default function CardReviewPanel({
         );
       })}
 
-      {reviewCards.length > 0 && (
-        <div className="p-3.5 bg-amber-500/10 border border-amber-400/30 rounded-xl text-amber-50 text-sm">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <span className="font-semibold">
-                {reviewCards.length} {reviewCards.length === 1 ? 'card awaits' : 'cards await'} your draft review
-              </span>
-              <span className="text-amber-200/80 text-xs ml-2">
-                Check uncertain fields, condition, and sold-comp prices, then approve selected rows in one pass.
-              </span>
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setSelectedIds(new Set(reviewCards.map(({ card }) => card.id)))}
-                className="px-2.5 py-1 rounded-lg bg-surface-800/80 hover:bg-surface-700 text-xs text-surface-200"
-              >
-                Select all
-              </button>
-              <button
-                type="button"
-                disabled={approving || selectedIds.size === 0}
-                onClick={() => approveSelectedDrafts(false)}
-                className="px-3 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-surface-950 font-semibold text-xs transition-colors"
-              >
-                {approving ? 'Approving…' : `Approve selected (${selectedIds.size})`}
-              </button>
-              <button
-                type="button"
-                onClick={() => setExpanded((v) => !v)}
-                className="px-2 py-1 text-xs text-amber-200 hover:text-white"
-              >
-                {expanded ? 'Hide grid' : 'Show grid'}
-              </button>
-            </div>
-          </div>
-
-          {expanded && (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-amber-400/20 text-amber-200/80">
-                    <th className="py-1.5 pr-2 w-8">Pick</th>
-                    <th className="py-1.5 pr-3">Card</th>
-                    <th className="py-1.5 pr-3">Condition</th>
-                    <th className="py-1.5 pr-3">Suggested &amp; Sold Comps</th>
-                    <th className="py-1.5 pr-3">Listing Price</th>
-                    <th className="py-1.5">Flags &amp; Uncertain Fields</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-amber-400/15">
-                  {reviewCards.map(({ card, row }) => {
-                    const flags = reviewFlags(card, lotListingType);
-                    const notes = readReviewNotes(card);
-                    const comps = readPriceComps(card);
-                    const isGraded = card.conditionType === GRADED_CONDITION_TYPE;
-                    return (
-                      <tr key={card.id} className="align-top">
-                        <td className="py-2 pr-2">
-                          <input
-                            type="checkbox"
-                            checked={selectedIds.has(card.id)}
-                            onChange={() => toggleRow(card.id)}
-                            className="rounded border-amber-400/40"
-                          />
-                        </td>
-                        <td className="py-2 pr-3 max-w-xs">
-                          <div className="font-medium text-white">
-                            #{row} · {card.title || '(Untitled)'}
-                          </div>
-                          <div className="text-amber-200/75 mt-0.5">
-                            {card.category || <span className="text-red-300">Sport missing</span>}
-                            {card.ebayCategoryId ? ` · eBay #${card.ebayCategoryId}` : ''}
-                            {card.quantity > 1 ? ` · Qty ${card.quantity}` : ''}
-                          </div>
-                        </td>
-                        <td className="py-2 pr-3">
-                          {isGraded ? (
-                            <span>
-                              {card.grader ? graderShortLabel(card.grader) : 'Graded'} {card.grade || '?'}
-                            </span>
-                          ) : card.condition ? (
-                            <span>{conditionShortLabel(card.condition)}</span>
-                          ) : (
-                            <span className="text-red-300">Unjudged</span>
-                          )}
-                          {card.conditionNotes && (
-                            <div className="text-amber-200/75 mt-0.5 max-w-[180px] truncate" title={card.conditionNotes}>
-                              {card.conditionNotes}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-2 pr-3 max-w-xs">
-                          {card.suggestedPrice !== null && card.suggestedPrice !== undefined ? (
-                            <div className="flex items-center gap-2">
-                              <span className="font-semibold text-emerald-300">${card.suggestedPrice.toFixed(2)}</span>
-                              {card.salePrice !== card.suggestedPrice && (
-                                <button
-                                  type="button"
-                                  onClick={() => onCellChange(card.id, 'salePrice', card.suggestedPrice)}
-                                  className="px-1.5 py-0.5 rounded bg-emerald-600/30 hover:bg-emerald-600/50 text-emerald-200 text-[11px]"
-                                >
-                                  Use
-                                </button>
-                              )}
-                            </div>
-                          ) : (
-                            <span className="text-amber-200/70">Blank (no reliable comps)</span>
-                          )}
-                          {comps.length > 0 && (
-                            <ul className="mt-1 space-y-0.5">
-                              {comps.slice(0, 3).map((comp, idx) => (
-                                <li key={idx} className="text-[11px] text-amber-100/80">
-                                  <a
-                                    href={comp.url}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="underline hover:text-white"
-                                  >
-                                    ${comp.price.toFixed(2)} ({comp.soldDate}, {comp.matchQuality})
-                                  </a>
-                                  {comp.notes ? ` — ${comp.notes}` : ''}
-                                </li>
-                              ))}
-                            </ul>
-                          )}
-                        </td>
-                        <td className="py-2 pr-3 whitespace-nowrap">
-                          {card.salePrice !== null && card.salePrice !== undefined ? (
-                            <span className="font-medium text-white">${card.salePrice.toFixed(2)}</span>
-                          ) : (
-                            <span className="text-red-300">Blank</span>
-                          )}
-                        </td>
-                        <td className="py-2 space-y-0.5">
-                          {flags.length === 0 && notes.uncertain.length === 0 ? (
-                            <span className="text-emerald-300">No flags</span>
-                          ) : (
-                            flags.map((flag, idx) => (
-                              <div
-                                key={idx}
-                                className={flag.level === 'blocker' ? 'text-red-300' : 'text-amber-200'}
-                              >
-                                {flag.level === 'blocker' ? 'Blocker: ' : 'Check: '}
-                                {flag.message}
-                              </div>
-                            ))
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </div>
-      )}
     </div>
   );
 }

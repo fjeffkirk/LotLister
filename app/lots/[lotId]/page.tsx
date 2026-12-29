@@ -4,6 +4,8 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
+import DraftReview from '../../../components/DraftReview';
+import { APPROVAL_BATCH_SIZE, pendingDraft } from '../../../lib/draft-review';
 import CardReviewPanel from '../../../components/CardReviewPanel';
 import { LotWithCards, CardItemWithImages } from '../../../lib/types';
 import { isCardComplete as isCardReadyForExport } from '../../../lib/card-completeness';
@@ -84,6 +86,9 @@ export default function LotPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
+  const [reviewMode, setReviewMode] = useState<boolean | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<string | null>(null);
+  const [approvingIds, setApprovingIds] = useState<string[]>([]);
   const [celebrate, setCelebrate] = useState(false);
   const isMobile = useIsMobile();
   const [showExportSettings, setShowExportSettings] = useState(false);
@@ -146,9 +151,16 @@ export default function LotPage() {
   }, [lot]);
 
   const reviewCount = useMemo(
-    () => (lot ? lot.cardItems.filter((card) => card.needsReview && !card.ebayItemId && !card.etsyListingId).length : 0),
+    () => (lot ? lot.cardItems.filter(pendingDraft).length : 0),
     [lot]
   );
+
+  const reviewing = reviewMode ?? (reviewCount > 0);
+  const openReview = useCallback((id?: string) => {
+    setReviewTarget(id ?? null);
+    if (id) setSearchText('');
+    setReviewMode(true);
+  }, []);
 
   const etsyListableCount = useMemo(() => {
     if (!lot) return 0;
@@ -249,11 +261,11 @@ export default function LotPage() {
     } catch (err) {
       saveFailedRef.current = true;
       const message = err instanceof Error ? err.message : 'Save failed';
+      // A rejected edit must also stay pending so approval cannot use the old value.
+      for (const [id, data] of batch) {
+        pendingRef.current.set(id, { ...data, ...(pendingRef.current.get(id) ?? {}) });
+      }
       if (retryable || err instanceof TypeError) {
-        // Put the batch back underneath any newer edits and try again shortly
-        for (const [id, data] of batch) {
-          pendingRef.current.set(id, { ...data, ...(pendingRef.current.get(id) ?? {}) });
-        }
         setSaveError('Offline or server error. Retrying…');
         saveTimerRef.current = setTimeout(() => flushSavesRef.current(), SAVE_RETRY_MS);
       } else {
@@ -272,14 +284,7 @@ export default function LotPage() {
   const flushSavesRef = useRef(flushSaves);
   flushSavesRef.current = flushSaves;
 
-  /** Waits until every queued edit and delete has reached the server (before clone, export, or listing). */
-  const saveAll = useCallback(async () => {
-    await Promise.all(
-      Array.from(pendingDeletesRef.current.values(), (pending) => {
-        clearTimeout(pending.timer);
-        return pending.commit();
-      })
-    );
+  const saveEdits = useCallback(async () => {
     for (let attempt = 0; attempt < 100; attempt++) {
       if (inFlightRef.current) {
         await new Promise((resolve) => setTimeout(resolve, 100));
@@ -291,7 +296,54 @@ export default function LotPage() {
         throw new Error('Some changes have not saved yet. Check your connection and try again.');
       }
     }
+    if (inFlightRef.current || pendingRef.current.size || saveFailedRef.current) {
+      throw new Error('Changes are still saving. Please try again.');
+    }
   }, []);
+
+  /** Waits until every queued edit and delete has reached the server (before clone, export, or listing). */
+  const saveAll = useCallback(async () => {
+    await Promise.all(
+      Array.from(pendingDeletesRef.current.values(), (pending) => {
+        clearTimeout(pending.timer);
+        return pending.commit();
+      })
+    );
+    await saveEdits();
+  }, [saveEdits]);
+
+  // Save inline edits first. Only mark confirmed drafts approved, without reloading the lot.
+  const approveDrafts = async (ids: string[]) => {
+    if (!ids.length || approvingIds.length) return;
+    setReviewMode(true);
+    setApprovingIds(ids);
+    let count = 0;
+    try {
+      await saveEdits();
+      for (let start = 0; start < ids.length; start += APPROVAL_BATCH_SIZE) {
+        const cardIds = ids.slice(start, start + APPROVAL_BATCH_SIZE);
+        const response = await fetch(`/api/lots/${lotId}/approve`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cardIds, applySuggestedPrices: false }),
+        });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || 'Could not approve drafts.');
+        const approved = new Set<string>(result.data.approvedIds);
+        setLot((prev) => prev && prev.id === lotId ? {
+          ...prev,
+          cardItems: prev.cardItems.map((card) => approved.has(card.id) ? { ...card, needsReview: false } : card),
+        } : prev);
+        count += approved.size;
+        if (approved.size !== cardIds.length) throw new Error('Some drafts changed. Refresh and check the remaining cards.');
+      }
+      if (count > 1) notify(`Approved ${count} drafts`);
+    } catch (error) {
+      notify((count ? `${count} approved. ` : '') + (error instanceof Error ? error.message : 'Draft approval failed.'));
+    } finally {
+      setApprovingIds([]);
+    }
+  };
 
   const queueSave = useCallback((cardId: string, data: Record<string, unknown>) => {
     pendingRef.current.set(cardId, { ...(pendingRef.current.get(cardId) ?? {}), ...data });
@@ -697,7 +749,8 @@ export default function LotPage() {
       <SearchIcon size={15} className="absolute left-3 text-surface-500 pointer-events-none" />
       <input
         type="search"
-        placeholder="Search cards"
+        placeholder={reviewing ? 'Search cards or #row' : 'Search cards'}
+        aria-label="Search cards"
         value={searchText}
         onChange={(e) => setSearchText(e.target.value)}
         className="w-full h-9 pl-9 pr-3 py-0 text-sm"
@@ -708,36 +761,36 @@ export default function LotPage() {
   return (
     <div className="min-h-screen flex flex-col">
       <header className="glass sticky top-0 z-30 border-b border-white/[0.06]">
-        <div className="px-3 sm:px-5 h-16 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <div className="px-2 sm:px-5 h-16 flex items-center justify-between gap-1 sm:gap-3">
+          <div className="flex items-center gap-1 sm:gap-3 min-w-0">
             <Link href="/lots" className="btn btn-ghost btn-icon flex-shrink-0" aria-label="Back to card lots" title="Card lots">
               <ChevronLeftIcon size={18} />
             </Link>
             <ReadinessRing done={readiness.done} total={readiness.total} />
             <div className="min-w-0">
               <h1 className="font-semibold text-[15px] sm:text-base text-white truncate leading-tight">{lot.name}</h1>
-              <div className="flex items-center gap-2 text-xs text-surface-400 mt-0.5 whitespace-nowrap">
-                <span className="tabular-nums">
+              <div className="flex items-center gap-2 text-xs text-surface-400 mt-0.5 whitespace-nowrap overflow-hidden">
+                <span className={`tabular-nums truncate ${saveIndicator ? 'hidden xl:inline' : ''}`}>
                   {readiness.total === 0
                     ? 'No cards yet'
                     : `${readiness.done} of ${readiness.total} ready`}
                   {readiness.listed > 0 && <span className="hidden sm:inline"> · {readiness.listed} listed</span>}
                 </span>
-                {saveIndicator && <span className="text-surface-600">·</span>}
+                {saveIndicator && <span className="text-surface-600 hidden xl:inline">·</span>}
                 {saveIndicator}
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-            {searchBox('hidden md:flex w-44 lg:w-64')}
+          <div className="flex items-center gap-1 sm:gap-2 flex-shrink-0">
+            {searchBox('hidden lg:flex w-48 xl:w-64')}
 
             <Dropdown
               trigger={({ open, toggle }) => (
                 <button onClick={toggle} className={`btn btn-secondary px-2.5 sm:px-3 ${open ? 'bg-white/[0.08]' : ''}`} aria-haspopup="menu" title="Add cards">
                   <PlusIcon size={16} />
-                  <span className="hidden lg:inline">Add cards</span>
-                  <ChevronDownIcon size={14} className="hidden lg:block text-surface-400" />
+                  <span className="hidden xl:inline">Add cards</span>
+                  <ChevronDownIcon size={14} className="hidden xl:block text-surface-400" />
                 </button>
               )}
             >
@@ -761,7 +814,7 @@ export default function LotPage() {
               )}
             </Dropdown>
 
-            <button onClick={() => setShowDefaults(true)} className="hidden lg:inline-flex btn btn-ghost" title="Values every card in this lot starts with">
+            <button onClick={() => setShowDefaults(true)} className="hidden xl:inline-flex btn btn-ghost" title="Values every card in this lot starts with">
               <SlidersIcon />
               Defaults
             </button>
@@ -806,7 +859,7 @@ export default function LotPage() {
                     </span>
                   </button>
                   <div className="menu-divider" />
-                  <button onClick={() => { close(); setShowDefaults(true); }} className="menu-item lg:hidden">
+                  <button onClick={() => { close(); setShowDefaults(true); }} className="menu-item xl:hidden">
                     <MenuIcon><SlidersIcon /></MenuIcon> Lot defaults
                   </button>
                   <button onClick={() => { close(); setShowExportSettings(true); }} className="menu-item">
@@ -832,7 +885,7 @@ export default function LotPage() {
               type="button"
               onClick={handleEtsyList}
               disabled={exporting || listing || lot.cardItems.length === 0 || (etsyReady === true && etsyListableCount === 0)}
-              className="btn btn-secondary px-3 sm:px-4"
+              className="btn btn-secondary px-2 sm:px-4"
               title={
                 etsyReady === false
                   ? 'Connect Etsy in Settings first'
@@ -844,7 +897,7 @@ export default function LotPage() {
               <span className="hidden sm:inline">List on Etsy</span>
               <span className="sm:hidden">Etsy</span>
               {etsyReady && etsyListableCount > 0 && (
-                <span className="ml-0.5 min-w-[1.25rem] h-5 px-1.5 rounded-full bg-white/10 text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                <span className="ml-0.5 min-w-[1.25rem] h-5 px-1.5 rounded-full bg-white/10 text-[11px] font-semibold hidden sm:flex items-center justify-center tabular-nums">
                   {etsyListableCount}
                 </span>
               )}
@@ -853,13 +906,14 @@ export default function LotPage() {
             <button
               onClick={handleListClick}
               disabled={listDisabled || lot.cardItems.length === 0}
-              className="btn btn-primary px-3 sm:px-4"
+              className="btn btn-primary px-2 sm:px-4"
               title={listTitle}
             >
-              {listing ? <div className="spinner w-4 h-4 border-white/30 border-t-white" /> : <TagIcon size={16} />}
+              {listing ? <div className="spinner w-4 h-4 border-white/30 border-t-white" /> : <TagIcon size={16} className="hidden sm:block" />}
+              <span className="sm:hidden">eBay</span>
               <span className="hidden sm:inline">List on eBay</span>
               {ebayReady && listableCount > 0 && (
-                <span className="ml-0.5 min-w-[1.25rem] h-5 px-1.5 rounded-full bg-white/20 text-[11px] font-semibold flex items-center justify-center tabular-nums">
+                <span className="ml-0.5 min-w-[1.25rem] h-5 px-1.5 rounded-full bg-white/20 text-[11px] font-semibold hidden sm:flex items-center justify-center tabular-nums">
                   {listableCount}
                 </span>
               )}
@@ -867,7 +921,7 @@ export default function LotPage() {
           </div>
         </div>
 
-        <div className="md:hidden px-3 pb-3">{searchBox('flex')}</div>
+        <div className="lg:hidden px-3 pb-3">{searchBox('flex')}</div>
       </header>
 
       <main className="flex-1 p-3 sm:p-4 min-h-0">
@@ -882,13 +936,15 @@ export default function LotPage() {
 
         <CardReviewPanel
           lotId={lotId}
-          cards={lot.cardItems}
-          lotListingType={lot.exportProfile?.listingType ?? 'Auction'}
           highlightPreviewId={typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('preview') : null}
-          onCardsUpdated={fetchLot}
-          onCellChange={handleCellChange}
           notify={notify}
         />
+
+        {!reviewing && reviewCount > 0 && (
+          <button type="button" className="btn btn-secondary mb-3" onClick={() => openReview()}>
+            <CheckCircleIcon size={16} /> Review drafts ({reviewCount})
+          </button>
+        )}
 
         {lot.cardItems.length === 0 ? (
           <div className="panel relative overflow-hidden min-h-[60vh] flex items-center justify-center px-6 py-16">
@@ -917,8 +973,23 @@ export default function LotPage() {
               </button>
             </div>
           </div>
+        ) : reviewing ? (
+          <DraftReview
+            key={lotId}
+            cards={lot.cardItems}
+            listingType={lot.exportProfile?.listingType ?? 'Auction'}
+            search={searchText}
+            target={reviewTarget}
+            onResetSearch={() => setSearchText('')}
+            onEdit={handleCellChange}
+            onApprove={approveDrafts}
+            approving={approvingIds}
+            onSwitch={() => { setReviewMode(false); setReviewTarget(null); }}
+            notify={notify}
+          />
         ) : isMobile ? (
           <MobileCardList
+            onReview={openReview}
             cards={lot.cardItems}
             lotListingType={lot.exportProfile?.listingType ?? 'Auction'}
             searchText={searchText}
@@ -930,6 +1001,7 @@ export default function LotPage() {
         ) : (
           <div className="h-[calc(100vh-96px)] panel overflow-hidden flex flex-col">
             <CardGrid
+              onReview={openReview}
               cards={lot.cardItems}
               lotListingType={lot.exportProfile?.listingType ?? 'Auction'}
               onCellChange={handleCellChange}

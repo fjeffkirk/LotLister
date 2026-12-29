@@ -68,6 +68,7 @@ interface CardGridProps {
   lotListingType: string;
   onCellChange: (cardId: string, field: string, value: unknown) => void;
   onCardsChange: (updates: CardUpdate[]) => void;
+  onReview: (cardId: string) => void;
   onCloneCard: (cardId: string) => void;
   onDeleteCard: (cardId: string) => void;
   searchText: string;
@@ -84,7 +85,7 @@ interface GridContext {
   toggleTitleLock: (card: CardItemWithImages, rowIndex: number | null) => void;
   lotListingType: string;
   setListingType: (cardId: string, value: string) => void;
-  approveCard: (cardId: string) => void;
+  onReview: (cardId: string) => void;
 }
 
 const HEADERS: Record<string, string> = {
@@ -215,12 +216,12 @@ function StatusCell(props: ICellRendererParams<CardItemWithImages>) {
         onMouseDown={(event) => event.preventDefault()}
         onClick={(event) => {
           event.stopPropagation();
-          context.approveCard(card.id);
+          context.onReview(card.id);
         }}
         className="chip chip-warn hover:brightness-125"
-        title="ChatGPT filled this card. Check every field and photo, then click to approve it for listing."
+        title="Review scans, pricing and flags for this card"
       >
-        <CheckIcon size={11} strokeWidth={2.5} /> Approve
+        Review
       </button>
     );
   }
@@ -377,6 +378,7 @@ export default function CardGrid({
   lotListingType,
   onCellChange,
   onCardsChange,
+  onReview,
   onCloneCard,
   onDeleteCard,
   searchText,
@@ -487,8 +489,9 @@ export default function CardGrid({
     toggleTitleLock,
     lotListingType,
     setListingType: (cardId, value) => onCellChangeRef.current(cardId, 'listingType', value),
-    approveCard: (cardId) => onCellChangeRef.current(cardId, 'needsReview', false),
+    onReview,
   }).current;
+  gridContext.onReview = onReview;
   gridContext.suggestions = mergedSuggestions;
   gridContext.lotListingType = lotListingType;
 
@@ -593,7 +596,7 @@ export default function CardGrid({
             const rest = missingFieldLabels(params.data).filter((label) => label !== REVIEW_LABEL);
             return rest.length > 0
               ? `Filled by ChatGPT. Approve after checking it. Still needs: ${rest.join(', ')}`
-              : 'Filled by ChatGPT. Check it, then click Approve to make it listable.';
+              : 'Open draft review for this card.';
           }
           const missing = missingFieldLabels(params.data);
           return missing.length > 0 ? `Still needs: ${missing.join(', ')}` : 'Ready to list';

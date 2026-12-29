@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { CardImage, CardItem } from '@prisma/client';
+import { approvalIds, matchesFilter, reviewRows, searchRows } from '../lib/draft-review';
 import { changedColumns, parseDraftPatch } from '../lib/card-drafts';
 import { createPhotoToken, orderCardPhotos, photoSource, readPhotoToken } from '../lib/card-photos';
 import { isCardComplete, isReadyForSoldComps, missingFieldLabels, REVIEW_LABEL } from '../lib/card-completeness';
@@ -98,6 +99,41 @@ describe('draft patches reuse the website validation', () => {
   it('only lets the website approve, never re-flag, a card', () => {
     expect(updateCardItemSchema.safeParse({ needsReview: false }).success).toBe(true);
     expect(updateCardItemSchema.safeParse({ needsReview: true }).success).toBe(false);
+  });
+});
+
+describe('inline draft review', () => {
+  const drafts = [
+    card({ id: 'clear', needsReview: true, suggestedPrice: 12 }),
+    card({ id: 'warning', needsReview: true, reviewNotes: JSON.stringify({ uncertain: [{ field: 'parallel', reason: 'Check silver foil' }] }) }),
+    card({ id: 'blocked', needsReview: true, condition: '', suggestedPrice: 12 }),
+    card({ id: 'approved' }),
+    card({ id: 'listed', needsReview: true, ebayItemId: '123' }),
+    card({ id: 'etsy', needsReview: true, etsyListingId: '456' }),
+  ];
+  const rows = reviewRows(drafts, 'BuyItNow');
+
+  it('keeps original lot numbers and searches both card identity and reasons', () => {
+    expect(searchRows(rows, '#2').map((row) => row.card.id)).toEqual(['warning']);
+    expect(searchRows(rows, 'Foil topps').map((row) => row.number)).toEqual([2]);
+    expect(searchRows(rows, '#1').length).toBe(1);
+    expect(searchRows(rows, '#99')).toEqual([]);
+  });
+
+  it('distinguishes optional checks from blocking issues without repeating missing fields', () => {
+    expect(rows.filter((row) => matchesFilter(row, 'clear')).map((row) => row.number)).toEqual([1]);
+    expect(rows.filter((row) => matchesFilter(row, 'flagged')).map((row) => row.number)).toEqual([2, 3]);
+    expect(rows.filter((row) => matchesFilter(row, 'blocked')).map((row) => row.number)).toEqual([3]);
+    expect(rows[2].issues).toHaveLength(1);
+    expect(rows[2].issues[0].field).toBe('condition');
+  });
+
+  it('only approves selected visible eligible drafts, even with stale selections', () => {
+    const stale = new Set(drafts.map((item) => item.id));
+    expect(approvalIds(rows, stale)).toEqual(['clear', 'warning']);
+    expect(approvalIds(searchRows(rows, '#2'), stale)).toEqual(['warning']);
+    expect(approvalIds(rows, new Set())).toEqual([]);
+    expect(approvalIds(reviewRows([{ ...drafts[0], salePrice: null }], 'BuyItNow'), stale)).toEqual([]);
   });
 });
 
