@@ -218,11 +218,35 @@ describe('disposable lot listing profile', () => {
     expect(payload.shipFrom).toEqual({ city: 'Austin', state: 'TX', postalCode: '78701' });
     expect(payload.bestOffer).toBe(true);
     expect(payload.bestOfferAutoAcceptPrice).toBeNull();
-    expect(payload.bestOfferMinimumPrice).toBeNull();
+    expect(payload.bestOfferMinimumPrice).toBe(17);
     expect(payload.price).toBe(19.99);
     expect(payload.title).toContain('Topps Chrome Update');
 
+    const lotView = text(await dispatchMcp({
+      jsonrpc: '2.0', id: 10, method: 'tools/call',
+      params: { name: 'lots_get', arguments: { lotId: lot.id } },
+    }, sellerCtx));
+    expect(lotView.cards[0].ebayOfferTerms).toEqual({
+      bestOffer: true, bestOfferMinimumPrice: 17, bestOfferAutoAcceptPrice: null,
+    });
+
+    // A previously approved preview with different terms must not reach AddItem.
+    const staleItems = [{ ...preview.items[0], payload: { ...payload, bestOfferMinimumPrice: null } }];
+    const setItems = (items: object[]) => prisma.cardListingPreview.update({
+      where: { id: preview.previewId }, data: { items },
+    });
+    await setItems(staleItems);
+    await expect(approveCardListingPreview(seller, lot.id, preview.previewId, [card.id])).rejects.toThrow(/Best Offer/);
+    await setItems(preview.items);
     await approveCardListingPreview(seller, lot.id, preview.previewId, [card.id]);
+    await setItems(staleItems);
+    let sent = false;
+    const outcome = await publishApprovedCardListings(seller, preview.previewId, {
+      deps: { assumeConnected: true, addEbay: async () => { sent = true; return { ok: false }; } },
+    });
+    expect(sent).toBe(false);
+    expect(outcome.results[0]).toMatchObject({ status: 'stale', error: expect.stringContaining('Best Offer') });
+    await setItems(preview.items);
     const changed = text(await dispatchMcp({
       jsonrpc: '2.0', id: 7, method: 'tools/call',
       params: {
@@ -258,6 +282,7 @@ describe('manual listing and batched review', () => {
     const other = await prisma.lot.create({ data: { name: 'Private lot', userEmail: 'other@test.local' } });
     const inherited = await prisma.exportProfile.create({ data: { lotId: a.id, scheduleMode: 'Scheduled', scheduleDate: null, scheduleTime: null } });
     expect(inherited.listingType).toBe('BuyItNow');
+    expect(inherited.bestOfferEnabled).toBe(true);
     expect(inherited.templateName).toBe('Card listings');
     const context = { accountId, scopes: ['lotlister.read', 'lotlister.drafts'] as ('lotlister.read' | 'lotlister.drafts')[], clientId: 'chatgpt' };
     const call = async (name: string, args: object) => {

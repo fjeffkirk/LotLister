@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useEffect } from 'react';
 import { ExportProfile } from '@prisma/client';
+import { cardBestOffer, hasFixedOffers, MINIMUM_PERCENT, OFFER_START_USD } from '../lib/card-best-offer';
 import { cardListingType } from '../lib/card-fields';
 import { isCardComplete } from '../lib/card-completeness';
 import {
@@ -102,15 +103,18 @@ export default function ExportSettingsModal({
     const ready = cards.filter((card) => isCardComplete(card) && !card.ebayItemId);
     let buyItNow = 0;
     let auction = 0;
+    let withOffers = 0;
     const categories = new Map<string, number>();
     for (const card of ready) {
       if (cardListingType(card, profile) === 'BuyItNow') buyItNow += 1;
       else auction += 1;
+      if (cardBestOffer(card, profile).bestOffer) withOffers += 1;
       const name = card.category?.trim() || 'Uncategorized';
       categories.set(name, (categories.get(name) ?? 0) + 1);
     }
     return {
       total: ready.length,
+      withOffers,
       buyItNow,
       auction,
       categories: [...categories.entries()].sort((a, b) => b[1] - a[1]),
@@ -680,58 +684,32 @@ export default function ExportSettingsModal({
                   <label className="flex items-center gap-2 cursor-pointer">
                     <input
                       type="checkbox"
-                      checked={profile.bestOfferEnabled ?? false}
+                      checked={profile.bestOfferEnabled ?? DEFAULT_EXPORT_PROFILE.bestOfferEnabled}
                       onChange={(e) => updateField('bestOfferEnabled', e.target.checked)}
                       className="w-4 h-4 rounded border-surface-600"
                     />
                     <span className="text-sm text-surface-300">Allow Best Offers</span>
                   </label>
                 </div>
-                {profile.bestOfferEnabled && batch.auction > 0 && (
-                  <p className="text-xs text-surface-500">Best Offer is sent on the Buy It Now cards only. Auction cards skip it.</p>
-                )}
                 {profile.bestOfferEnabled && (
-                  <div className="grid grid-cols-2 gap-4 p-3 rounded-lg bg-surface-800/60 border border-surface-700">
-                    <div>
-                      <label className="block text-sm font-medium text-surface-300 mb-1.5">
-                        Auto-Accept Price ($)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        value={profile.bestOfferAutoAcceptPrice ?? ''}
-                        onChange={(e) =>
-                          updateField(
-                            'bestOfferAutoAcceptPrice',
-                            e.target.value ? parseFloat(e.target.value) : null
-                          )
-                        }
-                        className="w-full"
-                        placeholder="Optional"
-                      />
-                      <p className="mt-1 text-xs text-surface-500">Auto-accept if offer ≥ this</p>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-surface-300 mb-1.5">
-                        Minimum Offer Price ($)
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        min="0.01"
-                        value={profile.bestOfferMinimumPrice ?? ''}
-                        onChange={(e) =>
-                          updateField(
-                            'bestOfferMinimumPrice',
-                            e.target.value ? parseFloat(e.target.value) : null
-                          )
-                        }
-                        className="w-full"
-                        placeholder="Optional"
-                      />
-                      <p className="mt-1 text-xs text-surface-500">Auto-decline if offer &lt; this</p>
-                    </div>
+                  <div className="rounded-lg border border-surface-700 bg-surface-800/60 p-3 text-sm text-surface-300">
+                    {isListMode && (
+                      <p className="mb-1 font-medium text-surface-100">{batch.withOffers} of {batch.total} cards accept offers</p>
+                    )}
+                    {hasFixedOffers(profile) ? (
+                      <>
+                        <p>Saved Buy It Now amounts
+                          {profile.bestOfferMinimumPrice != null && ` · Minimum $${profile.bestOfferMinimumPrice.toFixed(2)}`}
+                          {profile.bestOfferAutoAcceptPrice != null && ` · Auto-accept $${profile.bestOfferAutoAcceptPrice.toFixed(2)}`}
+                        </p>
+                        <button type="button" className="mt-2 text-sm underline"
+                          onClick={() => setProfile(prev => ({ ...prev, bestOfferMinimumPrice: null, bestOfferAutoAcceptPrice: null }))}>
+                          Switch to {MINIMUM_PERCENT}% minimum on cards ${OFFER_START_USD} and up with no auto-accept
+                        </button>
+                      </>
+                    ) : (
+                      <p>Buy It Now cards priced at ${OFFER_START_USD} or more take offers starting at {MINIMUM_PERCENT}% of the list price, rounded up to the cent. You decide which offers to accept.</p>
+                    )}
                   </div>
                 )}
               </div>

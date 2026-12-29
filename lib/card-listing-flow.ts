@@ -1,3 +1,4 @@
+import { cardBestOffer } from './card-best-offer';
 import { randomBytes, randomUUID } from 'crypto';
 import type { CardImage, CardItem, ExportProfile } from '@prisma/client';
 import prisma from './prisma';
@@ -36,6 +37,15 @@ export interface CardPreviewItem {
   blockers: string[];
   warnings: string[];
   payload: CardListingSummary | EtsyCardListingSummary | null;
+}
+
+// A policy deployment can change the actual offer terms without editing a card or its profile.
+function offerTermsMatch(item: CardPreviewItem, card: CardItem, profile: ExportProfile | null) {
+  const saved = item.payload;
+  const terms = cardBestOffer(card, profile ?? DEFAULT_EXPORT_PROFILE);
+  return saved && 'bestOffer' in saved && saved.bestOffer === terms.bestOffer
+    && saved.bestOfferMinimumPrice === terms.bestOfferMinimumPrice
+    && saved.bestOfferAutoAcceptPrice === terms.bestOfferAutoAcceptPrice;
 }
 
 export interface CardListingPreviewResult {
@@ -361,6 +371,10 @@ export async function approveCardListingPreview(
       rejected.push({ cardId: id, reason: 'Already listed on eBay' });
       continue;
     }
+    if (preview.marketplace === 'ebay' && !offerTermsMatch(item, live, lotForApproval.exportProfile)) {
+      rejected.push({ cardId: id, reason: 'Best Offer terms changed. Create a new preview.' });
+      continue;
+    }
     if (preview.marketplace === 'etsy' && live.etsyListingId) {
       rejected.push({ cardId: id, reason: 'Already listed on Etsy' });
       continue;
@@ -573,6 +587,10 @@ export async function publishApprovedCardListings(
       continue;
     }
     const activeProfile = freshProfile ?? profile;
+    if (marketplace === 'ebay' && !offerTermsMatch(item, card, activeProfile)) {
+      results.push({ cardId, title, status: 'stale', error: 'Best Offer terms changed. Preview and approve this card again.' });
+      continue;
+    }
 
     const uuid = existingAttempt?.uuid || randomBytes(16).toString('hex');
     if (existingAttempt) {

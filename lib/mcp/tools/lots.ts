@@ -1,3 +1,5 @@
+import { cardBestOffer } from '../../card-best-offer';
+import { DEFAULT_EXPORT_PROFILE } from '../../export-profile';
 import { z } from 'zod';
 import prisma from '../../prisma';
 import { cardNeedsReview, isCardComplete, missingFieldLabels } from '../../card-completeness';
@@ -112,6 +114,7 @@ registerTool({
       exportProfile: lot.exportProfile
         ? {
             templateName: listingTemplateName(lot.exportProfile),
+            bestOfferEnabled: lot.exportProfile.bestOfferEnabled,
             ebayCategory: lot.exportProfile.ebayCategory,
             listingType: lot.exportProfile.listingType,
             startPriceDefault: lot.exportProfile.startPriceDefault,
@@ -141,6 +144,7 @@ registerTool({
           editable: !listed,
           listed: { ebayItemId: card.ebayItemId, etsyListingId: card.etsyListingId },
           awaitingReview: cardNeedsReview(card) && !listed,
+          ebayOfferTerms: listed ? null : cardBestOffer(card, lot.exportProfile ?? DEFAULT_EXPORT_PROFILE),
           ready: isCardComplete(card),
           missing: missingFieldLabels(card),
           flags: reviewFlags(card, lotListingType),

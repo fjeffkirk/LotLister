@@ -978,6 +978,7 @@ export default function LotPage() {
             key={lotId}
             cards={lot.cardItems}
             listingType={lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE}
+            offerProfile={lot.exportProfile}
             search={searchText}
             target={reviewTarget}
             onResetSearch={() => setSearchText('')}

@@ -221,7 +221,8 @@ export default function CardReviewPanel({
                                 <div>
                                   Ships from {[shipFrom.city, shipFrom.state, shipFrom.postalCode].filter(Boolean).join(', ') || 'unknown'}
                                   {p?.bestOffer !== undefined ? ` · Best Offer ${p.bestOffer ? 'on' : 'off'}` : ''}
-                                  {p?.bestOffer && !p.bestOfferAutoAcceptPrice && !p.bestOfferMinimumPrice ? ', no automatic thresholds' : ''}
+                                  {p?.bestOffer && p.bestOfferMinimumPrice != null ? ` · Min $${Number(p.bestOfferMinimumPrice).toFixed(2)}` : ''}
+                                  {p?.bestOffer && p.bestOfferAutoAcceptPrice != null ? ` · Auto-accept $${Number(p.bestOfferAutoAcceptPrice).toFixed(2)}` : ''}
                                 </div>
                               )}
                             </div>

@@ -12,6 +12,7 @@ import { CardImage, CardItem, ExportProfile } from '@prisma/client';
 import prisma from './prisma';
 import { imagePathToEbayPicUrl, isAbsoluteImageUrl } from './imageUrls';
 import { readItemSpecifics } from './card-drafts';
+import { cardBestOffer } from './card-best-offer';
 import { cardListingType, renderDescription } from './card-fields';
 import type { EbayListEvent, EbayListQueueCard } from './list-progress';
 import {
@@ -563,20 +564,19 @@ export function buildAddItemXml(
       ? `<BuyItNowPrice currencyID="USD">${money(profile.buyItNowPrice)}</BuyItNowPrice>`
       : '';
 
-  // eBay only offers Best Offer on fixed-price listings; sending it on an auction is rejected
-  const bestOfferEnabled = profile.bestOfferEnabled && !isAuction;
-  const bestOffer = bestOfferEnabled
-    ? `<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>`
+  const terms = cardBestOffer(card, profile);
+  const bestOffer = terms.bestOffer
+    ? '<BestOfferDetails><BestOfferEnabled>true</BestOfferEnabled></BestOfferDetails>'
     : '';
   const offerPrices: string[] = [];
-  if (bestOfferEnabled && profile.bestOfferAutoAcceptPrice) {
+  if (terms.bestOfferAutoAcceptPrice != null) {
     offerPrices.push(
-      `<BestOfferAutoAcceptPrice currencyID="USD">${money(profile.bestOfferAutoAcceptPrice)}</BestOfferAutoAcceptPrice>`
+      `<BestOfferAutoAcceptPrice currencyID="USD">${money(terms.bestOfferAutoAcceptPrice)}</BestOfferAutoAcceptPrice>`
     );
   }
-  if (bestOfferEnabled && profile.bestOfferMinimumPrice) {
+  if (terms.bestOfferMinimumPrice != null) {
     offerPrices.push(
-      `<MinimumBestOfferPrice currencyID="USD">${money(profile.bestOfferMinimumPrice)}</MinimumBestOfferPrice>`
+      `<MinimumBestOfferPrice currencyID="USD">${money(terms.bestOfferMinimumPrice)}</MinimumBestOfferPrice>`
     );
   }
   const listingDetails = offerPrices.length > 0 ? `<ListingDetails>${offerPrices.join('')}</ListingDetails>` : '';
@@ -688,9 +688,7 @@ export function buildAddItemXml(
       paidBy,
       refund,
     },
-    bestOffer: bestOfferEnabled,
-    bestOfferAutoAcceptPrice: bestOfferEnabled && profile.bestOfferAutoAcceptPrice ? Number(profile.bestOfferAutoAcceptPrice) : null,
-    bestOfferMinimumPrice: bestOfferEnabled && profile.bestOfferMinimumPrice ? Number(profile.bestOfferMinimumPrice) : null,
+    ...terms,
   };
 
   return { xml, itemXml, summary };

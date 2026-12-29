@@ -35,7 +35,7 @@ const patchProperties = {
   itemLocationCity: { type: 'string', description: 'Ship-from city. Defaults to Castle Hayne.' },
   itemLocationState: { type: 'string', description: 'Ship-from state. Defaults to NC.' },
   itemLocationZip: { type: 'string', description: 'Ship-from US ZIP code. Defaults to 28429.' },
-  bestOfferEnabled: { type: 'boolean', description: 'Turns Best Offer on or off. Do not send automatic accept or decline prices.' },
+  bestOfferEnabled: { type: 'boolean', description: 'Controls Best Offer on Buy It Now cards. With no fixed thresholds the minimum is 85% rounded up to the cent for cards at $10 or above. Cheaper cards have offers off. Do not send automatic accept or decline prices.' },
 };
 
 registerTool({

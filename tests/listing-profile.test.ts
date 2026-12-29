@@ -120,6 +120,8 @@ describe('listing profile patch', () => {
     expect(fallback.settings.itemLocationZip).toEqual({ value: '28429', source: 'fallback' });
     expect(fallback.settings.shippingCost.source).toBe('fallback');
     expect(fallback.settings.scheduleMode).toEqual({ value: 'Immediate', source: 'fallback' });
+    expect(fallback.settings.bestOfferEnabled).toEqual({ value: true, source: 'fallback' });
+    expect(fallback.bestOfferPolicy).toMatchObject({ mode: 'perCard', minimumListingPrice: 10, minimumPercent: 85, autoAccept: false });
     expect(fallback.settings.bestOfferAutoAcceptPrice).toEqual({ value: null, source: 'fallback' });
 
     const saved = listingProfileView(profile());
@@ -196,7 +198,7 @@ describe('eBay card preview payload', () => {
     expect(built.summary.shipFrom).toEqual({ city: 'Austin', state: 'TX', postalCode: '78701' });
     expect(built.summary.bestOffer).toBe(true);
     expect(built.summary.bestOfferAutoAcceptPrice).toBeNull();
-    expect(built.summary.bestOfferMinimumPrice).toBeNull();
+    expect(built.summary.bestOfferMinimumPrice).toBe(17);
     expect(built.xml).toContain('<ShippingService>USPSParcel</ShippingService>');
     expect(built.xml).toContain('<ShippingServiceCost>3.99</ShippingServiceCost>');
     expect(built.xml).toContain('<WeightMinor unit="oz">5</WeightMinor>');
@@ -206,7 +208,7 @@ describe('eBay card preview payload', () => {
     expect(built.xml).toContain('<PostalCode>78701</PostalCode>');
     expect(built.xml).toContain('<BestOfferEnabled>true</BestOfferEnabled>');
     expect(built.xml).not.toContain('BestOfferAutoAcceptPrice');
-    expect(built.xml).not.toContain('MinimumBestOfferPrice');
+    expect(built.xml).toContain('<MinimumBestOfferPrice currencyID="USD">17.00</MinimumBestOfferPrice>');
   });
 });
 

@@ -5,6 +5,7 @@
 import { CardItem, CardImage, ExportProfile } from '@prisma/client';
 import { format, addSeconds, parseISO } from 'date-fns';
 import { imagePathToEbayPicUrl } from './imageUrls';
+import { cardBestOffer } from './card-best-offer';
 import { cardListingType, renderDescription } from './card-fields';
 import { isSportsCategory, isTcgCategory, getCategoryEbayId } from './types';
 
@@ -466,11 +467,10 @@ export function generateEbayCSV(
     const isBuyItNow = cardListingType(card, profile) === 'BuyItNow';
     const ebayFormat = isBuyItNow ? EBAY_FORMATS.BuyItNow : EBAY_FORMATS.Auction;
     const startPrice = isBuyItNow
-      ? (card.salePrice ?? '')
+      ? (card.salePrice == null ? '' : Number(card.salePrice.toFixed(2)))
       : (card.salePrice || profile.startPriceDefault);
     const buyItNowPrice = isBuyItNow ? '' : (profile.buyItNowPrice || '');
-    // eBay only offers Best Offer on fixed-price listings; sending it on an auction row is rejected
-    const bestOffer = isBuyItNow && profile.bestOfferEnabled;
+    const terms = cardBestOffer(card, profile);
     
     // Location — *Location is a required (starred) eBay field and must never be blank.
     // PostalCode is optional but improves shipping-estimate accuracy. Provide both when available.
@@ -561,13 +561,9 @@ export function generateEbayCSV(
       isBuyItNow ? 'GTC' : profile.durationDays, // *Duration
       startPrice,                               // *StartPrice
       buyItNowPrice,                            // BuyItNowPrice (Auction add-on only; empty for FixedPrice)
-      bestOffer ? '1' : '0',                    // BestOfferEnabled
-      bestOffer && profile.bestOfferAutoAcceptPrice
-        ? String(profile.bestOfferAutoAcceptPrice)
-        : '',                                   // BestOfferAutoAcceptPrice
-      bestOffer && profile.bestOfferMinimumPrice
-        ? String(profile.bestOfferMinimumPrice)
-        : '',                                   // MinimumBestOfferPrice
+      terms.bestOffer ? '1' : '0',              // BestOfferEnabled
+      terms.bestOfferAutoAcceptPrice ?? '',     // BestOfferAutoAcceptPrice
+      terms.bestOfferMinimumPrice ?? '',        // MinimumBestOfferPrice
       '1',                                      // *Quantity
       profile.immediatePayment ? '1' : '0',     // ImmediatePayRequired
       location,                                 // *Location (empty when PostalCode is used)

@@ -1,6 +1,7 @@
 'use client';
 
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { cardBestOffer, type CardOfferProfile } from '../lib/card-best-offer';
 import { isCardGraded, missingFieldLabels } from '../lib/card-completeness';
 import { readPriceComps, type ReviewFlag } from '../lib/card-drafts';
 import {
@@ -19,6 +20,7 @@ import './draft-review.css';
 interface Props {
   cards: CardItemWithImages[];
   listingType: string;
+  offerProfile?: CardOfferProfile | null;
   search: string;
   target: string | null;
   approving: string[];
@@ -36,7 +38,7 @@ const filters: [ReviewFilter, string][] = [
 const money = (n: number) => '$' + n.toFixed(2);
 
 export default function DraftReview({
-  cards, listingType, search, target, approving, onApprove, onEdit, onSwitch, onResetSearch, notify,
+  cards, listingType, offerProfile, search, target, approving, onApprove, onEdit, onSwitch, onResetSearch, notify,
 }: Props) {
   const [filter, setFilter] = useState<ReviewFilter>('all');
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -139,7 +141,7 @@ export default function DraftReview({
       </div>
       <ul aria-label="Cards">
         {visible.map((row) => (
-          <CardRow key={row.card.id} row={row} listingType={listingType} selected={selection.has(row.card.id)}
+          <CardRow key={row.card.id} row={row} listingType={listingType} offerProfile={offerProfile} selected={selection.has(row.card.id)}
             busy={busy} saving={approving.includes(row.card.id)} onSelect={toggle} onEdit={edit}
             onApprove={approve} onPhoto={setPhoto}
             onInvalidEdit={(message) => { rejectedEdit.current = true; notify(message); }} />
@@ -169,7 +171,7 @@ function issueText(issue: ReviewFlag) {
   return message[0].toUpperCase() + message.slice(1);
 }
 
-interface RowProps extends Pick<Props, 'onEdit' | 'onApprove' | 'listingType'> {
+interface RowProps extends Pick<Props, 'onEdit' | 'onApprove' | 'listingType' | 'offerProfile'> {
   row: ReviewRow;
   busy: boolean;
   saving: boolean;
@@ -179,7 +181,7 @@ interface RowProps extends Pick<Props, 'onEdit' | 'onApprove' | 'listingType'> {
   onPhoto: (photo: { card: CardItemWithImages; index: number }) => void;
 }
 
-function CardRow({ row, listingType, busy, saving, selected, onSelect, onEdit, onApprove, onPhoto, onInvalidEdit }: RowProps) {
+function CardRow({ row, listingType, offerProfile, busy, saving, selected, onSelect, onEdit, onApprove, onPhoto, onInvalidEdit }: RowProps) {
   const { card, number, issues, pending, blocked } = row;
   const [expanded, setExpanded] = useState(false);
   const images = useMemo(() => sortCardImages(card.images), [card.images]);
@@ -191,6 +193,7 @@ function CardRow({ row, listingType, busy, saving, selected, onSelect, onEdit, o
   const conditionInput = useRef<HTMLSelectElement>(null);
   const suggested = card.suggestedPrice;
   const listing = cardListingType(card, { listingType });
+  const { bestOfferMinimumPrice } = cardBestOffer(card, { ...offerProfile, listingType });
   const disabled = busy || listed;
   const status = listed ? (card.ebayItemId ? 'On eBay' : 'On Etsy') : missingFieldLabels(card).length ? 'Incomplete' : 'Ready';
 
@@ -272,6 +275,7 @@ function CardRow({ row, listingType, busy, saving, selected, onSelect, onEdit, o
               }}
               onKeyDown={blurOnEnter} />
           </label>
+          {!listed && bestOfferMinimumPrice != null && <small>Min offer {money(bestOfferMinimumPrice)}</small>}
           {suggested != null && (suggested !== card.salePrice && !listed ? (
             <button className="dr-use" disabled={busy} onClick={() => onEdit(card.id, 'salePrice', suggested)}
               aria-label={`Use suggested ${money(suggested)} for ${label}`}>Use {money(suggested)}</button>

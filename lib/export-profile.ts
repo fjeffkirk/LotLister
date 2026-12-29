@@ -1,3 +1,4 @@
+import { cardOfferPolicy } from './card-best-offer';
 import type { ExportProfile } from '@prisma/client';
 import { z } from 'zod';
 import { DEFAULT_LISTING_TYPE, DEFAULT_TEMPLATE_NAME, SHIPPING_SERVICE_OPTIONS } from './types';
@@ -27,7 +28,7 @@ export const DEFAULT_EXPORT_PROFILE: Omit<ExportProfile, 'id' | 'lotId' | 'creat
   packageWidthIn: 5,
   packageHeightIn: 2,
   immediatePayment: false,
-  bestOfferEnabled: false,
+  bestOfferEnabled: true,
   bestOfferAutoAcceptPrice: null,
   bestOfferMinimumPrice: null,
   itemLocationCity: 'Castle Hayne',
@@ -119,6 +120,7 @@ export function listingProfileView(profile: ExportProfile | null): {
   saved: boolean;
   source: 'saved' | 'fallback';
   version: string;
+  bestOfferPolicy: ReturnType<typeof cardOfferPolicy>;
   settings: Record<string, ListingProfileFieldView>;
   writableFields: readonly ListingProfilePatchField[];
   lockedFields: readonly string[];
@@ -138,6 +140,7 @@ export function listingProfileView(profile: ExportProfile | null): {
     saved: Boolean(profile),
     source,
     version: listingProfileVersion(profile),
+    bestOfferPolicy: cardOfferPolicy(values),
     settings,
     writableFields: LISTING_PROFILE_PATCH_FIELDS,
     lockedFields: LISTING_PROFILE_LOCKED_FIELDS,

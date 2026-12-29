@@ -137,7 +137,7 @@ model ExportProfile {
   immediatePayment Boolean @default(false)
 
   // Best Offer
-  bestOfferEnabled         Boolean @default(false)
+  bestOfferEnabled         Boolean @default(true)
   bestOfferAutoAcceptPrice Float? // auto-accept any offer >= this amount (optional)
   bestOfferMinimumPrice    Float? // auto-decline any offer < this amount (optional)
 
