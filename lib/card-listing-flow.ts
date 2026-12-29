@@ -1,6 +1,6 @@
 import { cardBestOffer } from './card-best-offer';
 import { randomBytes, randomUUID } from 'crypto';
-import type { CardImage, CardItem, ExportProfile } from '@prisma/client';
+import type { CardImage, CardItem, ExportProfile, Prisma } from '@prisma/client';
 import prisma from './prisma';
 import { cardNeedsReview, missingFieldLabels, REVIEW_LABEL } from './card-completeness';
 import { cardVersion } from './card-drafts';
@@ -422,17 +422,20 @@ export async function invalidateLotListingPreviews(lotId: string): Promise<void>
 /**
  * Any edit to a card invalidates its publish approval in any open preview for that lot.
  */
-export async function invalidateCardPreviews(lotId: string, cardIds: string[]): Promise<void> {
+export async function invalidateCardPreviews(lotId: string, cardIds: string[], db?: Prisma.TransactionClient): Promise<void> {
   if (cardIds.length === 0) return;
+  if (!db) return prisma.$transaction(tx => invalidateCardPreviews(lotId, cardIds, tx));
   const affected = new Set(cardIds);
-  const open = await prisma.cardListingPreview.findMany({
-    where: { lotId, status: 'approved', expiresAt: { gt: new Date() } },
-  });
+  // Serialize edits sharing a preview, so removing one approval cannot restore another.
+  const open = await db.$queryRaw<{ id: string; approvedIds: unknown }[]>`
+    SELECT id, "approvedIds" FROM "CardListingPreview"
+    WHERE "lotId" = ${lotId} AND status = 'approved' AND "expiresAt" > CURRENT_TIMESTAMP AT TIME ZONE 'UTC'
+    ORDER BY id FOR UPDATE`;
   for (const preview of open) {
     const current = Array.isArray(preview.approvedIds) ? (preview.approvedIds as string[]) : [];
     const remaining = current.filter((id) => !affected.has(id));
     if (remaining.length === current.length) continue;
-    await prisma.cardListingPreview.update({
+    await db.cardListingPreview.update({
       where: { id: preview.id },
       data: remaining.length > 0
         ? { approvedIds: remaining }
@@ -593,15 +596,30 @@ export async function publishApprovedCardListings(
     }
 
     const uuid = existingAttempt?.uuid || randomBytes(16).toString('hex');
-    if (existingAttempt) {
-      await prisma.cardListingAttempt.update({
-        where: { id: existingAttempt.id },
-        data: { status: 'creating', error: null },
-      });
-    } else {
-      await prisma.cardListingAttempt.create({
-        data: { previewId: preview.id, cardId, marketplace, uuid, status: 'creating' },
-      });
+    // A photo edit may have committed since this batch loaded. Lock the card until
+    // the publish claim is visible, but never hold that lock over a marketplace call.
+    const claim = await prisma.$transaction(async (tx) => {
+      const locked = await tx.$queryRaw<{ id: string }[]>`
+        SELECT id FROM "CardItem" WHERE id = ${cardId} AND "lotId" = ${lot.id}
+          AND "updatedAt" = ${item.version}::timestamp AND NOT "needsReview" FOR UPDATE`;
+      if (!locked.length) return 'stale';
+      const active = await tx.cardListingAttempt.findFirst({ where: { cardId, marketplace, status: 'creating' } });
+      if (active) return 'in_progress';
+      const written = existingAttempt
+        ? await tx.cardListingAttempt.updateMany({
+          where: { id: existingAttempt.id, status: 'failed' },
+          data: { status: 'creating', error: null },
+        })
+        : await tx.cardListingAttempt.createMany({
+          data: [{ previewId: preview.id, cardId, marketplace, uuid, status: 'creating' }],
+          skipDuplicates: true,
+        });
+      return written.count === 1 ? 'claimed' : 'stale';
+    });
+    if (claim !== 'claimed') {
+      results.push({ cardId, title, status: claim, error: claim === 'in_progress'
+        ? 'Publish is already in progress for this card' : 'Card changed before publishing. Create a new preview.' });
+      continue;
     }
 
     try {

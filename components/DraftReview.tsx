@@ -27,6 +27,7 @@ interface Props {
   onApprove: (ids: string[]) => void;
   onEdit: (id: string, field: string, value: unknown) => void;
   onSwitch: () => void;
+  onPhotos?: (focusCard: string) => void;
   onResetSearch: () => void;
   notify: (message: string) => void;
 }
@@ -38,7 +39,7 @@ const filters: [ReviewFilter, string][] = [
 const money = (n: number) => '$' + n.toFixed(2);
 
 export default function DraftReview({
-  cards, listingType, offerProfile, search, target, approving, onApprove, onEdit, onSwitch, onResetSearch, notify,
+  cards, listingType, offerProfile, search, target, approving, onApprove, onEdit, onSwitch, onPhotos, onResetSearch, notify,
 }: Props) {
   const [filter, setFilter] = useState<ReviewFilter>('all');
   const [selection, setSelection] = useState<Set<string>>(new Set());
@@ -127,6 +128,10 @@ export default function DraftReview({
                 Select unflagged ({clear.length})
               </button>
             )}
+            {onPhotos && <button className="dr-switch" title="Review and rotate photos" aria-label="Review and rotate photos"
+              onClick={() => onPhotos('')} disabled={busy}>
+              <ImageIcon size={15} /><span className="hidden md:inline">Photos</span>
+            </button>}
             <button className="dr-switch" onClick={onSwitch} disabled={busy}>
               <TableIcon size={15} /><span className="hidden md:inline">Spreadsheet</span><span className="md:hidden">Editor</span>
             </button>
@@ -153,7 +158,9 @@ export default function DraftReview({
           <button className="ml-2 text-primary-300" onClick={() => { setFilter('all'); onResetSearch(); }}>Show all cards</button>
         </div>
       )}
-      {photo && <PhotoViewer {...photo} onClose={() => setPhoto(null)} />}
+      {photo && <PhotoViewer {...photo} onClose={() => setPhoto(null)}
+        onAdjust={onPhotos && !busy && !photo.card.ebayItemId && !photo.card.etsyListingId && photo.card.status !== 'Exported'
+          ? () => { setPhoto(null); onPhotos(photo.card.id); } : undefined} />}
     </section>
   );
 }
@@ -374,7 +381,7 @@ const Comps = memo(function Comps({ card }: { card: CardItemWithImages }) {
   );
 });
 
-function PhotoViewer({ card, index, onClose }: { card: CardItemWithImages; index: number; onClose: () => void }) {
+function PhotoViewer({ card, index, onClose, onAdjust }: { card: CardItemWithImages; index: number; onClose: () => void; onAdjust?: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const images = sortCardImages(card.images);
   const [current, setCurrent] = useState(index);
@@ -400,6 +407,7 @@ function PhotoViewer({ card, index, onClose }: { card: CardItemWithImages; index
         {images.map((image, i) => <button key={image.id} aria-pressed={i === current} onClick={() => setCurrent(i)}>
           {i === 0 ? 'Front' : i === 1 ? 'Back' : 'Photo ' + (i + 1)}
         </button>)}
+        {onAdjust && <button onClick={onAdjust}>Rotate</button>}
       </footer>
     </dialog>
   );

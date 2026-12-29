@@ -136,6 +136,7 @@ export default function PhotoPanel({ card, onClose }: { card: CardItemWithImages
 }
 
 interface SoldSale {
+  source?: string;
   title: string;
   price: number;
   soldAt: string | null;
@@ -148,7 +149,7 @@ function soldDate(iso: string | null): string {
   if (!iso) return '';
   const time = Date.parse(iso);
   if (!Number.isFinite(time)) return '';
-  return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return new Date(time).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' });
 }
 
 function compKey(card: CardItemWithImages): string {
@@ -160,6 +161,13 @@ function compKey(card: CardItemWithImages): string {
     card.name,
     card.cardNumber,
     card.subsetParallel,
+    card.variation,
+    card.team,
+    card.attributes,
+    card.itemSpecifics,
+    card.condition,
+    card.conditionNotes,
+    card.priceComps,
     card.grader,
     card.grade,
     card.conditionType,
@@ -187,6 +195,9 @@ function RecentSales({ card }: { card: CardItemWithImages }) {
       return;
     }
     const controller = new AbortController();
+    setSales([]);
+    setMessage(null);
+    setSearchUrl(null);
     const timer = window.setTimeout(() => {
       setLoading(true);
       fetch('/api/ebay/comps', {
@@ -220,7 +231,7 @@ function RecentSales({ card }: { card: CardItemWithImages }) {
   return (
     <div className="border-b border-white/[0.06] px-3 py-2.5">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[11px] font-medium uppercase tracking-wide text-surface-500">Recent sales</span>
+        <span className="text-[11px] font-medium uppercase tracking-wide text-surface-500">{sales[0]?.source ? 'Saved sales' : 'Recent sales'}</span>
         {searchUrl && (
           <a href={searchUrl} target="_blank" rel="noreferrer" className="text-[11px] text-surface-400 hover:text-white inline-flex items-center gap-1">
             eBay <ExternalIcon size={11} />
@@ -254,7 +265,7 @@ function RecentSales({ card }: { card: CardItemWithImages }) {
             );
             const className = 'flex items-baseline gap-2 min-w-0';
             return (
-              <li key={`${sale.title}-${sale.soldAt}-${sale.price}`}>
+              <li key={sale.url ?? `${sale.title}-${sale.soldAt}-${sale.price}`} title={sale.source}>
                 {sale.url ? (
                   <a href={sale.url} target="_blank" rel="noreferrer" className={`${className} hover:text-white`}>{row}</a>
                 ) : (

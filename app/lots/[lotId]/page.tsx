@@ -4,6 +4,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import Link from 'next/link';
 import { useRouter, useParams } from 'next/navigation';
 import dynamic from 'next/dynamic';
+import LotPhotos from '../../../components/LotPhotos';
 import DraftReview from '../../../components/DraftReview';
 import { APPROVAL_BATCH_SIZE, pendingDraft } from '../../../lib/draft-review';
 import CardReviewPanel from '../../../components/CardReviewPanel';
@@ -86,6 +87,7 @@ export default function LotPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [searchText, setSearchText] = useState('');
+  const [photoFocus, setPhotoFocus] = useState<string | null>(null);
   const [reviewMode, setReviewMode] = useState<boolean | null>(null);
   const [reviewTarget, setReviewTarget] = useState<string | null>(null);
   const [approvingIds, setApprovingIds] = useState<string[]>([]);
@@ -835,6 +837,11 @@ export default function LotPage() {
             >
               {(close) => (
                 <>
+                  <button className="menu-item" disabled={!lot.cardItems.length || approvingIds.length > 0}
+                    onClick={() => { close(); setPhotoFocus(''); }}>
+                    <MenuIcon><UploadIcon /></MenuIcon>
+                    <span>Review and rotate photos</span>
+                  </button>
                   <div className="menu-label">Export</div>
                   <button
                     onClick={() => { close(); handleExportClick('ebay'); }}
@@ -934,6 +941,13 @@ export default function LotPage() {
           </div>
         )}
 
+        {photoFocus !== null && <LotPhotos lotId={lotId} focusCard={photoFocus} beforeOpen={saveEdits}
+          onClose={count => {
+            setPhotoFocus(null);
+            if (count) notify(count + (count === 1 ? ' photo updated' : ' photos updated'));
+            void fetchLot();
+          }} />}
+
         <CardReviewPanel
           lotId={lotId}
           highlightPreviewId={typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('preview') : null}
@@ -984,6 +998,7 @@ export default function LotPage() {
             onResetSearch={() => setSearchText('')}
             onEdit={handleCellChange}
             onApprove={approveDrafts}
+            onPhotos={setPhotoFocus}
             approving={approvingIds}
             onSwitch={() => { setReviewMode(false); setReviewTarget(null); }}
             notify={notify}

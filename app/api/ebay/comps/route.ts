@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { isReadyForSoldComps } from '../../../../lib/card-completeness';
 import { isUnauthorized, requireSession } from '../../../../lib/require-session';
-import { searchRecentSales } from '../../../../lib/sold-comps';
+import { searchCardSales } from '../../../../lib/saved-sold-comps';
 import { CardItemWithImages } from '../../../../lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -19,6 +19,6 @@ export async function POST(request: Request) {
     return NextResponse.json({ success: true, data: { ready: false, sales: [], searchUrl: null } });
   }
 
-  const lookup = await searchRecentSales({ ...card, images: card.images ?? [] });
+  const lookup = await searchCardSales(session.email, { ...card, images: card.images ?? [] });
   return NextResponse.json({ success: true, data: { ready: true, ...lookup } });
 }

@@ -1,6 +1,10 @@
 import { spawn, type ChildProcess, execSync } from 'node:child_process';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { RAW_CONDITION_TYPE } from '../lib/card-fields';
 
 const port = 55441;
@@ -10,6 +14,7 @@ process.env.DATABASE_URL = databaseUrl;
 process.env.SESSION_SECRET = process.env.SESSION_SECRET || 'listing-profile-test-secret-0123456789';
 
 let server: ChildProcess | undefined;
+let uploads: string;
 
 function waitForPort(target: number, timeoutMs: number): Promise<void> {
   const start = Date.now();
@@ -45,6 +50,8 @@ function run(command: string, args: string[]): Promise<void> {
 }
 
 beforeAll(async () => {
+  uploads = await mkdtemp(join(tmpdir(), 'lotlister-db-'));
+  vi.stubEnv('UPLOAD_DIR', uploads);
   server = spawn(
     'npx',
     ['-y', '-p', '@electric-sql/pglite-socket', '-p', '@electric-sql/pglite', 'pglite-server', '--db=memory://', '--port', String(port), '--host', '127.0.0.1', '--max-connections', '4'],
@@ -62,6 +69,65 @@ afterAll(async () => {
   }
   if (previousDatabaseUrl === undefined) delete process.env.DATABASE_URL;
   else process.env.DATABASE_URL = previousDatabaseUrl;
+  vi.unstubAllEnvs();
+  if (uploads) await rm(uploads, { recursive: true, force: true });
+});
+
+describe('card photo changes during a mock publish', () => {
+  it('blocks a claimed card and rejects a rotated later card before sending it', async () => {
+    const { default: prisma } = await import('../lib/prisma');
+    const { rotateCardPhotos } = await import('../lib/card-rotation');
+    const { publishApprovedCardListings } = await import('../lib/card-listing-flow');
+    const seller = 'rotation@example.test';
+    const lot = await prisma.lot.create({ data: { name: 'Rotation', userEmail: seller } });
+    const bytes = await sharp({ create: { width: 128, height: 80, channels: 3, background: 'blue' } }).png().toBuffer();
+    await mkdir(join(uploads, lot.id));
+    await writeFile(join(uploads, lot.id, 'a.png'), bytes);
+    const path = 'uploads/' + lot.id + '/a.png';
+    const create = () => prisma.cardItem.create({
+      data: { lotId: lot.id, title: 'Custom title', salePrice: 18,
+        images: { create: { filename: 'a.png', originalPath: path, thumbPath: path } } },
+      include: { images: true },
+    });
+    // Clones can share the original file, but their draft and image rows are independent.
+    const first = await create();
+    const second = await create();
+    const preview = await prisma.cardListingPreview.create({
+      data: {
+        id: lot.id, lotId: lot.id, userEmail: seller, marketplace: 'etsy', profileVersion: 'unsaved',
+        status: 'approved', approvedAt: new Date(), approvedIds: [first.id, second.id],
+        expiresAt: new Date(Date.now() + 60000),
+        items: [first, second].map(card => ({ cardId: card.id, version: card.updatedAt.toISOString(), title: card.title })),
+      },
+    });
+    const edits = [first, second].map(card => ({
+      cardId: card.id, expectedVersion: card.updatedAt.toISOString(),
+      photos: [{ photoId: card.images[0].id, degrees: 90 as const }],
+    }));
+    const foreign = await rotateCardPhotos('other@example.test', lot.id, edits);
+    expect(foreign.results.map(r => r.status)).toEqual(['error', 'error']);
+    const rotate = vi.fn(() => rotateCardPhotos(seller, lot.id, edits));
+    const sent: string[] = [];
+    const outcome = await publishApprovedCardListings(seller, preview.id, {
+      deps: { publishEtsy: async card => {
+        sent.push(card.id);
+        await rotate();
+        return { listingId: 'test', listingUrl: 'https://example.test/test', photosUploaded: 1 };
+      } },
+    });
+    expect(sent).toEqual([first.id]);
+    expect(outcome.results.map(r => r.status)).toEqual(['listed', 'stale']);
+    const { results } = await rotate.mock.results[0].value;
+    expect(results[0]).toMatchObject({ status: 'error', error: expect.stringMatching(/publishing/) });
+    const changed = await prisma.cardItem.findUniqueOrThrow({ where: { id: second.id }, include: { images: true } });
+    expect(results[1]).toEqual({ cardId: second.id, status: 'saved', version: changed.updatedAt.toISOString() });
+    expect(changed).toMatchObject({ needsReview: true, title: second.title, salePrice: second.salePrice });
+    expect(changed.images[0].originalPath).not.toBe(path);
+    expect(changed.images[0].thumbPath).not.toBe(path);
+    expect((await prisma.cardListingPreview.findUniqueOrThrow({ where: { id: preview.id } })).approvedIds).toEqual([first.id]);
+    expect((await prisma.cardImage.findUniqueOrThrow({ where: { id: first.images[0].id } })).originalPath).toBe(path);
+    expect((await rotateCardPhotos(seller, lot.id, edits)).results.map(r => r.status)).toEqual(['error', 'error']);
+  }, 30000);
 });
 
 describe('disposable lot listing profile', () => {

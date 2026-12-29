@@ -1,0 +1,55 @@
+.lot-photos {
+  color-scheme: dark;
+  width: min(1180px, 96vw);
+  height: min(940px, 94dvh);
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  background: #11151c;
+  border: 1px solid #303844;
+  border-radius: 16px;
+  color: #f6f8fc;
+  font-size: 14px;
+  overflow: hidden;
+  box-shadow: 0 24px 92px #0009;
+}
+.lot-photos[open] { display: flex; flex-direction: column; }
+.lot-photos::backdrop { background: #02050bcc; }
+body:has(.lot-photos[open]) { overflow: hidden; }
+.lot-photos header, .lot-photos footer, .lot-photos nav, .lp-controls { display: flex; gap: 8px; align-items: center; }
+.lot-photos header, .lot-photos footer { padding: 14px 20px; justify-content: space-between; }
+.lot-photos header { align-items: start; padding-bottom: 6px; }
+.lot-photos h2 { font-size: 18px; font-weight: 650; margin-bottom: 3px; }
+.lot-photos header p, .lot-photos footer span { font-size: 13px; color: #b4becc; }
+.lot-photos button { min-height: 36px; min-width: 36px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; }
+.lot-photos button:not(.btn) { color: #c4cfe0; padding: 6px 10px; }
+.lot-photos button:not(.btn):hover:enabled, .lot-photos nav button[aria-pressed="true"] { background: #303a4a; color: white; }
+.lot-photos button:disabled { opacity: .46; cursor: default; }
+.lot-photos button:focus-visible { outline: 2px solid #93baff; outline-offset: 1px; }
+.lot-photos nav { padding: 6px 18px 12px; flex-wrap: wrap; font-size: 13px; }
+.lot-photos nav .lp-link { margin-left: auto; color: #90bdff; }
+.lp-grid { overflow: auto; flex: 1; display: grid; align-content: start; background: #0a0d12; gap: 12px; grid-template-columns: repeat(auto-fill,minmax(min(310px,100%),1fr)); padding: 14px; overscroll-behavior: contain; }
+.lp-grid section { border: 1px solid #26303d; border-radius: 12px; background: #161b24; padding: 12px; min-width: 0; }
+.lp-grid h3 { font-size: 13px; line-height: 1.35; min-height: 2.7em; margin-bottom: 10px; font-weight: 550; overflow-wrap: anywhere; }
+.lp-grid h3 span { color: #92a9c5; margin-right: 4px; font-variant-numeric: tabular-nums; }
+.lp-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.lp-side { overflow: hidden; border-radius: 8px; border: 1px solid #303849; background: #101720; }
+.lp-frame { background: #05070b; aspect-ratio: 1; display: grid; place-items: center; }
+.lp-frame img { width: 100%; height: 100%; aspect-ratio: 1; object-fit: contain; }
+.lp-controls { justify-content: space-between; gap: 0; font-size: 12px; color: #b0bccd; }
+.lp-controls button { flex: 1; max-width: 47px; min-height: 40px; }
+.lp-side[data-turned="true"] { border-color: #658eff; background: #1b3050; }
+.lp-side[data-turned="true"] span { color: #d7e7ff; }
+.lp-error { max-height: 22vh; overflow: auto; color: #ffe1a4; background: #352717; padding: 12px 20px; }
+.lot-photos footer { flex-wrap: wrap; }
+.lot-photos footer span { margin-right: auto; }
+@media (max-width: 580px) {
+  .lot-photos { width: 100vw; height: 100dvh; border: 0; border-radius: 0; }
+  .lot-photos header, .lot-photos footer { padding: 12px; }
+  .lot-photos nav { padding: 0 12px 10px; gap: 3px; }
+  .lot-photos nav .lp-link { margin-left: 0; }
+  .lot-photos footer { justify-content: flex-end; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .lot-photos footer span { width: 100%; }
+  .lp-grid { padding: 8px; }
+}

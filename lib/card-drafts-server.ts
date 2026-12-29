@@ -1,4 +1,5 @@
 import prisma from './prisma';
+import { freshDraftEvidence } from './saved-sold-comps';
 import { DEFAULT_LISTING_TYPE } from './types';
 import { cardVersion, draftFieldValues, MAX_DRAFT_BATCH, parseDraftPatch, planDraftWrite, reviewFlags } from './card-drafts';
 import { invalidateCardPreviews } from './card-listing-flow';
@@ -89,6 +90,20 @@ export async function applyDraftUpdates(accountId: string, lotId: string, update
       results.push({ ...current, status: 'invalid', kept: plan.kept, errors: plan.errors });
       continue;
     }
+    const autoFields: string[] = [];
+    if (update.expectedVersion === cardVersion(card) && !('priceComps' in update.fields) &&
+        !('suggestedPrice' in update.fields) && !plan.kept.length && !plan.reviewNotes.uncertain.length) {
+      const evidence = await freshDraftEvidence(accountId, card, plan.write).catch(() => {
+        plan.warnings.push('Could not check previously saved sales. No automatic suggestion was added.');
+        return null;
+      });
+      if (evidence) {
+        Object.assign(plan.write, evidence);
+        Object.assign(plan.reviewNotes.aiValues, evidence);
+        autoFields.push('priceComps', 'suggestedPrice');
+        plan.warnings.push('Suggested price uses the median of exact eBay sales saved in your workspace. Your listing price was left as entered.');
+      }
+    }
     const notesText = JSON.stringify(plan.reviewNotes);
     const nothingToWrite = Object.keys(plan.write).length === 0 && notesText === (card.reviewNotes ?? JSON.stringify({ aiValues: {}, uncertain: [] }));
     if (update.expectedVersion !== cardVersion(card)) {
@@ -116,6 +131,7 @@ export async function applyDraftUpdates(accountId: string, lotId: string, update
       continue;
     }
     const changedFields = Object.keys(update.fields).filter((field) => update.fields[field] !== undefined && !plan.kept.some((item) => item.field === field));
+    changedFields.push(...autoFields);
     await invalidateCardPreviews(lotId, [saved.id]);
     results.push({
       cardId: saved.id,

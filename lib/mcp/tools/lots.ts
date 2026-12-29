@@ -1,9 +1,11 @@
+import { suggestedTurns } from '../../photo-suggestions';
+import { MAX_ROTATION_CARDS, rotateCardPhotos } from '../../card-rotation';
 import { cardBestOffer } from '../../card-best-offer';
 import { DEFAULT_EXPORT_PROFILE } from '../../export-profile';
 import { z } from 'zod';
 import prisma from '../../prisma';
 import { cardNeedsReview, isCardComplete, missingFieldLabels } from '../../card-completeness';
-import { cardVersion, DRAFT_FIELDS, draftFieldValues, MAX_DRAFT_BATCH, readReviewNotes, reviewFlags } from '../../card-drafts';
+import { cardVersion, DRAFT_FIELDS, draftFieldValues, MAX_DRAFT_BATCH, parseDraftPatch, readReviewNotes, reviewFlags } from '../../card-drafts';
 import { applyDraftUpdates } from '../../card-drafts-server';
 import {
   CONDITION_FIELD_OPTIONS,
@@ -18,7 +20,7 @@ import { renderCardPhoto } from '../../card-photos-server';
 import { getEbayPublicStatus } from '../../ebay';
 import { getEtsySettingsView } from '../../etsy';
 import { getSessionSecret } from '../../session';
-import { searchRecentSales } from '../../sold-comps';
+import { searchCardSales } from '../../saved-sold-comps';
 import {
   DEFAULT_LISTING_TYPE,
   listingTemplateName,
@@ -149,6 +151,7 @@ registerTool({
           missing: missingFieldLabels(card),
           flags: reviewFlags(card, lotListingType),
           uncertain: notes.uncertain,
+          suggestedPhotoRotations: notes.uncertain.flatMap(note => suggestedTurns(note, photos.map(p => ({ id: p.photoId })))),
           sport: card.category || null,
           fields: draftFieldValues(card),
           photoIds: photos.map((photo) => photo.photoId),
@@ -261,34 +264,56 @@ registerTool({
   },
 });
 
+const compLookupProperties = {
+  ...Object.fromEntries(['sport', 'brand', 'set', 'player', 'cardNumber', 'team', 'parallel', 'variation',
+    'attributes', 'grader', 'grade', 'condition', 'conditionNotes'].map((name) => [name, { type: 'string' }])),
+  year: { type: 'integer' },
+  graded: { type: 'boolean' },
+  itemSpecifics: { type: 'object' },
+};
+
 registerTool({
   name: 'cards_comps_search',
-  description: 'Search authorized eBay sold listings (eBay Marketplace Insights) for one card in a lot. Returns only actual sold transactions — never active asks. If eBay sold-price API access is not enabled on this app, returns an empty list with the eBay sold-search URL and a clear message. Read only.',
+  description: 'Look up sold prices for a card. If eBay Marketplace Insights returns no sales, look for up to three exact eBay sales saved in your workspace within the last year. The source identifies saved evidence. Returns a sold-search link even when there are no matches. Read only.',
   effect: 'read',
   inputSchema: {
     type: 'object',
     properties: {
       lotId: { type: 'string', description: 'Lot id from lots_list' },
       cardId: { type: 'string', description: 'cardId from lots_get' },
+      fields: {
+        type: 'object',
+        description: 'Optional card details from the photos, using draft field names. Searches before saving a new draft. Include condition or grader and grade, parallel, attributes and item specifics for exact saved matches.',
+        properties: compLookupProperties,
+        additionalProperties: false,
+      },
     },
     required: ['lotId', 'cardId'],
     additionalProperties: false,
   },
   async handler(ctx, args) {
-    const input = z.object({ lotId: z.string().uuid(), cardId: z.string().uuid() }).parse(args);
+    const input = z.object({
+      lotId: z.string().uuid(), cardId: z.string().uuid(), fields: z.record(z.unknown()).optional(),
+    }).parse(args);
     const card = await prisma.cardItem.findFirst({
       where: { id: input.cardId, lotId: input.lotId, lot: { userEmail: ctx.accountId } },
       include: { images: { orderBy: { sortOrder: 'asc' } } },
     });
     if (!card) throw new Error('Card not found in this lot');
-    const result = await searchRecentSales(card);
+    const fields = input.fields ?? {};
+    if (Object.keys(fields).some((field) => !Object.hasOwn(compLookupProperties, field))) {
+      throw new Error('Use only card identification fields for a sold search');
+    }
+    const { data, errors } = parseDraftPatch(fields);
+    if (errors.length) throw new Error(errors.join('. '));
+    const result = await searchCardSales(ctx.accountId, { ...card, ...data });
     return {
       cardId: card.id,
-      source: 'ebay_marketplace_insights',
-      authorizedSoldDataAvailable: !result.message,
+      source: result.source,
+      authorizedSoldDataAvailable: result.sales.length > 0 || !result.message,
       message: result.message ?? null,
       searchUrl: result.searchUrl,
-      soldComps: result.sales.map((sale) => ({
+      soldComps: result.source === 'saved_sold_comps' ? result.sales.map(({ soldAt, ...sale }) => sale) : result.sales.map((sale) => ({
         url: sale.url,
         title: sale.title,
         soldDate: sale.soldAt ? sale.soldAt.slice(0, 10) : null,
@@ -475,7 +500,7 @@ const updatesSchema = z.object({
   updates: z.array(z.object({
     cardId: z.string().uuid(),
     expectedVersion: z.string().min(10).max(40),
-    fields: z.record(z.unknown()).refine((fields) => Object.keys(fields).length > 0, 'fields is empty'),
+    fields: z.record(z.unknown()),
     overwrite: z.array(z.string()).max(30).optional(),
     uncertain: z.array(z.object({
       field: z.string().min(1).max(40),
@@ -484,9 +509,33 @@ const updatesSchema = z.object({
   })).min(1).max(MAX_DRAFT_BATCH),
 });
 
+// A previewed correction can be accepted by the seller or a drafts client. Require
+// a photo-only batch. Never interpret incoming text or ordinary draft saves as consent.
+async function applyPendingRotations(accountId: string, { lotId, updates }: z.infer<typeof updatesSchema>) {
+  if (updates.length > MAX_ROTATION_CARDS || updates.some(u => Object.keys(u.fields).length ||
+      u.uncertain !== undefined || u.overwrite?.length !== 1 || u.overwrite[0] !== 'photos')) {
+    throw new Error('Accept photo suggestions separately, with empty fields and only photos in overwrite.');
+  }
+  const cards = await prisma.cardItem.findMany({
+    where: { lotId, lot: { userEmail: accountId }, id: { in: updates.map(u => u.cardId) } },
+    select: { id: true, updatedAt: true, reviewNotes: true,
+      images: { orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }], select: { id: true } } },
+  });
+  const edits = updates.map(({ cardId, expectedVersion }) => {
+    const card = cards.find(c => c.id === cardId);
+    if (!card || cardVersion(card) !== expectedVersion) throw new Error('Card missing or changed. Refresh the lot.');
+    const photos = readReviewNotes(card).uncertain.flatMap(note => suggestedTurns(note, card.images));
+    if (!photos.length || new Set(photos.map(p => p.photoId)).size !== photos.length) {
+      throw new Error('Missing or conflicting photo suggestions. Check the scans and use cards_photos_rotate.');
+    }
+    return { cardId, expectedVersion, photos };
+  });
+  return { lotId, ...await rotateCardPhotos(accountId, lotId, edits), published: false };
+}
+
 registerTool({
   name: 'cards_drafts_update',
-  description: `Save draft field edits for up to ${MAX_DRAFT_BATCH} cards in one lot. Send each card’s cardId, the version from lots_get as expectedVersion, only the fields you are changing, and any uncertain fields with reasons. Omitted fields, photos, row order, existing manual seller edits, and lot defaults are preserved unless listed in overwrite. Uses the website’s validation and title rules (80 chars max; exact set preserved). suggestedPrice requires exact/close sold comps in priceComps (never active asks). Saved cards wait for the seller to approve them on the LotLister website, and any edit invalidates prior publish previews. Never lists or publishes anything.`,
+  description: `Save draft field edits for up to ${MAX_DRAFT_BATCH} cards in one lot. Send each card’s cardId, the version from lots_get as expectedVersion, only the fields you are changing, and any uncertain fields with reasons. Omitted fields, photos, row order, existing manual seller edits, and lot defaults are preserved unless listed in overwrite. For a photo-only batch of up to 20 cards, use fields {} and overwrite ["photos"] to apply the existing suggestedPhotoRotations shown in lots_get after visually confirming them. Pass no other fields or notes. This changes draft image files and thumbnails, retains the originals, and requires fresh review. Uses the website’s validation and title rules (80 chars max; exact set preserved). suggestedPrice requires exact/close sold comps in priceComps (never active asks). Saved cards wait for the seller to approve them on the LotLister website, and any edit invalidates prior publish previews. Never lists or publishes anything.`,
   effect: 'draft',
   idempotent: true,
   inputSchema: {
@@ -525,6 +574,8 @@ registerTool({
   },
   async handler(ctx, args) {
     const input = updatesSchema.parse(args);
+    if (input.updates.some(u => u.overwrite?.includes('photos'))) return applyPendingRotations(ctx.accountId, input);
+    if (input.updates.some(u => !Object.keys(u.fields).length)) throw new Error('fields is empty');
     const outcome = await applyDraftUpdates(ctx.accountId, input.lotId, input.updates);
     return {
       ...outcome,
