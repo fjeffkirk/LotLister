@@ -7,6 +7,7 @@ import { isCardComplete } from '../lib/card-completeness';
 import {
   CardItemWithImages,
   LISTING_TYPE_OPTIONS,
+  listingTemplateName,
   SCHEDULE_MODE_OPTIONS,
   DURATION_OPTIONS,
   RETURN_WINDOW_OPTIONS,
@@ -58,7 +59,7 @@ export default function ExportSettingsModal({
       const res = await fetch(`/api/lots/${lotId}/export-profile`);
       const data = await res.json();
       if (data.success && data.data) {
-        setProfile({ ...DEFAULT_PROFILE, ...data.data });
+        setProfile({ ...DEFAULT_PROFILE, ...data.data, templateName: listingTemplateName(data.data) });
       } else {
         setProfile(DEFAULT_PROFILE);
       }
@@ -264,7 +265,7 @@ export default function ExportSettingsModal({
                     Default Listing Type
                   </label>
                   <select
-                    value={profile.listingType || 'Auction'}
+                    value={profile.listingType || DEFAULT_EXPORT_PROFILE.listingType}
                     onChange={(e) => updateField('listingType', e.target.value)}
                     className="w-full"
                   >

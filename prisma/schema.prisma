@@ -103,14 +103,14 @@ model ExportProfile {
   updatedAt DateTime @updatedAt
 
   // Template
-  templateName String @default("7 Day Auction")
+  templateName String @default("Card listings")
 
   // eBay Category
   ebayCategory  String @default("261328")
   storeCategory String @default("0")
 
   // Listing Type — the lot default; each card can override it with CardItem.listingType
-  listingType       String @default("Auction") // Auction, BuyItNow
+  listingType       String @default("BuyItNow") // Auction, BuyItNow
   startPriceDefault Float  @default(4.99)
   buyItNowPrice     Float?
 

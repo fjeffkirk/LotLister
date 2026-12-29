@@ -10,6 +10,7 @@ import {
   GRADER_OPTIONS,
   GRADE_OPTIONS,
   ListingType,
+  DEFAULT_LISTING_TYPE,
   SPORTS_CATEGORIES,
   TCG_CATEGORIES,
 } from './types';
@@ -79,7 +80,8 @@ export function cardListingType(
   card: { listingType?: string | null },
   profile?: { listingType?: string | null } | null
 ): ListingType {
-  return (card.listingType || profile?.listingType) === 'BuyItNow' ? 'BuyItNow' : 'Auction';
+  const format = card.listingType || profile?.listingType;
+  return format === 'Auction' || format === 'BuyItNow' ? format : DEFAULT_LISTING_TYPE;
 }
 
 export const CATEGORY_FIELD_OPTIONS: FieldOption[] = CATEGORY_OPTIONS.map((value) => ({

@@ -3,6 +3,7 @@ import { Prisma } from '@prisma/client';
 import { z } from 'zod';
 import prisma from '../../../../../lib/prisma';
 import { getUserEmail } from '../../../../../lib/auth';
+import { DEFAULT_LISTING_TYPE } from '../../../../../lib/types';
 import { APPROVAL_BATCH_SIZE, draftIssues, pendingDraft } from '../../../../../lib/draft-review';
 
 const approveSchema = z.object({
@@ -35,7 +36,7 @@ export async function POST(
     }
 
     const { cardIds, applySuggestedPrices = false } = parsed.data;
-    const listingType = lot.exportProfile?.listingType ?? 'Auction';
+    const listingType = lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE;
     const cards = await prisma.cardItem.findMany({
       where: { id: { in: cardIds }, lotId },
       include: { images: { take: 1 } },
@@ -61,7 +62,7 @@ export async function POST(
       "Lot" AS l LEFT JOIN "ExportProfile" AS p ON p."lotId" = l.id
       WHERE c.id = reviewed.id AND c."updatedAt" = reviewed.version
         AND c."lotId" = l.id AND l.id = ${lotId} AND l."userEmail" = ${userEmail}
-        AND COALESCE(p."listingType", 'Auction') = ${listingType}
+        AND COALESCE(p."listingType", ${DEFAULT_LISTING_TYPE}) = ${listingType}
         AND c."needsReview" AND c."ebayItemId" IS NULL AND c."etsyListingId" IS NULL
         AND EXISTS (SELECT 1 FROM "CardImage" WHERE "cardItemId" = c.id)
       RETURNING c.id

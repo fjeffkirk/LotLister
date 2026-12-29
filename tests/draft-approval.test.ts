@@ -97,7 +97,8 @@ describe('draft approval', () => {
       UPDATE "CardItem" SET "needsReview" = false WHERE "sortOrder" = 4;
       UPDATE "CardItem" SET description = NULL WHERE "sortOrder" = 5;
       DELETE FROM "CardImage" WHERE "cardItemId" IN (SELECT id FROM "CardItem" WHERE "sortOrder" = 6);
-      UPDATE "CardItem" SET quantity = 2 WHERE "sortOrder" = 7;
+      UPDATE "CardItem" SET quantity = 2, "listingType" = 'Auction' WHERE "sortOrder" = 7;
+      UPDATE "CardItem" SET quantity = 2 WHERE "sortOrder" = 8;
     `);
     const result = await approved(ids);
     expect(result.approvedCount).toBe(118);

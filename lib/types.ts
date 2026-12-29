@@ -317,8 +317,17 @@ export const GRADE_OPTIONS = [
 ] as const;
 
 // Listing type options
-export const LISTING_TYPE_OPTIONS = ['Auction', 'BuyItNow'] as const;
+export const LISTING_TYPE_OPTIONS = ['BuyItNow', 'Auction'] as const;
 export type ListingType = (typeof LISTING_TYPE_OPTIONS)[number];
+export const DEFAULT_LISTING_TYPE: ListingType = 'BuyItNow';
+export const DEFAULT_TEMPLATE_NAME = 'Card listings';
+
+/** Older profiles inherited the auction label even when saved as fixed price. */
+export function listingTemplateName(profile: { templateName: string; listingType: string }) {
+  return profile.listingType === 'BuyItNow' && profile.templateName === '7 Day Auction'
+    ? DEFAULT_TEMPLATE_NAME
+    : profile.templateName;
+}
 
 // Schedule mode options
 export const SCHEDULE_MODE_OPTIONS = ['Immediate', 'Scheduled'] as const;

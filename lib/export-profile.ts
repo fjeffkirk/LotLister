@@ -1,14 +1,14 @@
 import type { ExportProfile } from '@prisma/client';
 import { z } from 'zod';
-import { SHIPPING_SERVICE_OPTIONS } from './types';
+import { DEFAULT_LISTING_TYPE, DEFAULT_TEMPLATE_NAME, SHIPPING_SERVICE_OPTIONS } from './types';
 import { exportProfileSchema, listingTypeSchema } from './validation';
 
 /** Same starting values as Export Settings on the website. Not a saved profile. */
 export const DEFAULT_EXPORT_PROFILE: Omit<ExportProfile, 'id' | 'lotId' | 'createdAt' | 'updatedAt'> = {
-  templateName: '7 Day Auction',
+  templateName: DEFAULT_TEMPLATE_NAME,
   ebayCategory: '261328',
   storeCategory: '0',
-  listingType: 'Auction',
+  listingType: DEFAULT_LISTING_TYPE,
   startPriceDefault: 4.99,
   buyItNowPrice: null,
   durationDays: 7,

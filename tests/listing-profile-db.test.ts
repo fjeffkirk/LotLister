@@ -116,6 +116,7 @@ describe('disposable lot listing profile', () => {
       params: { name: 'lots_listing_profile_get', arguments: { lotId: lot.id } },
     }, sellerCtx));
     expect(before.saved).toBe(false);
+    expect(before.settings.listingType).toEqual({ value: 'BuyItNow', source: 'fallback' });
     expect(before.version).toBe('unsaved');
     expect(before.settings.itemLocationCity).toEqual({ value: 'Castle Hayne', source: 'fallback' });
     expect(before.settings.itemLocationState).toEqual({ value: 'NC', source: 'fallback' });
@@ -255,7 +256,9 @@ describe('manual listing and batched review', () => {
     const a = await prisma.lot.create({ data: { name: 'Draft lot', userEmail: accountId } });
     const b = await prisma.lot.create({ data: { name: 'Second lot', userEmail: accountId } });
     const other = await prisma.lot.create({ data: { name: 'Private lot', userEmail: 'other@test.local' } });
-    await prisma.exportProfile.create({ data: { lotId: a.id, scheduleMode: 'Scheduled', scheduleDate: null, scheduleTime: null } });
+    const inherited = await prisma.exportProfile.create({ data: { lotId: a.id, scheduleMode: 'Scheduled', scheduleDate: null, scheduleTime: null } });
+    expect(inherited.listingType).toBe('BuyItNow');
+    expect(inherited.templateName).toBe('Card listings');
     const context = { accountId, scopes: ['lotlister.read', 'lotlister.drafts'] as ('lotlister.read' | 'lotlister.drafts')[], clientId: 'chatgpt' };
     const call = async (name: string, args: object) => {
       const result = await dispatchMcp({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, context);

@@ -18,6 +18,8 @@ import { getEtsySettingsView } from '../../etsy';
 import { getSessionSecret } from '../../session';
 import { searchRecentSales } from '../../sold-comps';
 import {
+  DEFAULT_LISTING_TYPE,
+  listingTemplateName,
   EBAY_CARD_CATEGORIES,
   NON_SPORT_CATEGORIES,
   SPORTS_CATEGORIES,
@@ -98,7 +100,7 @@ registerTool({
     });
     if (!lot) throw new Error('Lot not found');
     const start = offset ?? 0;
-    const lotListingType = lot.exportProfile?.listingType ?? 'Auction';
+    const lotListingType = lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE;
     return {
       id: lot.id,
       name: lot.name,
@@ -109,7 +111,7 @@ registerTool({
       lotDefaults: parseCardDefaults(lot.cardDefaults),
       exportProfile: lot.exportProfile
         ? {
-            templateName: lot.exportProfile.templateName,
+            templateName: listingTemplateName(lot.exportProfile),
             ebayCategory: lot.exportProfile.ebayCategory,
             listingType: lot.exportProfile.listingType,
             startPriceDefault: lot.exportProfile.startPriceDefault,
@@ -216,7 +218,7 @@ registerTool({
       savedProfiles: profiles.map((p) => ({
         lotId: p.lot.id,
         lotName: p.lot.name,
-        templateName: p.templateName,
+        templateName: listingTemplateName(p),
         ebayCategory: p.ebayCategory,
         listingType: p.listingType,
         durationDays: p.durationDays,

@@ -1,4 +1,5 @@
 import prisma from './prisma';
+import { DEFAULT_LISTING_TYPE } from './types';
 import { cardVersion, draftFieldValues, MAX_DRAFT_BATCH, parseDraftPatch, planDraftWrite, reviewFlags } from './card-drafts';
 import { invalidateCardPreviews } from './card-listing-flow';
 
@@ -51,7 +52,7 @@ export async function applyDraftUpdates(accountId: string, lotId: string, update
     select: { id: true, exportProfile: { select: { listingType: true } } },
   });
   if (!lot) throw new Error('Lot not found');
-  const lotListingType = lot.exportProfile?.listingType ?? 'Auction';
+  const lotListingType = lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE;
 
   const cards = await prisma.cardItem.findMany({ where: { id: { in: ids }, lotId }, include: { images: true } });
   const byId = new Map(cards.map((card) => [card.id, card]));

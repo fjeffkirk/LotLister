@@ -7,7 +7,7 @@ import dynamic from 'next/dynamic';
 import DraftReview from '../../../components/DraftReview';
 import { APPROVAL_BATCH_SIZE, pendingDraft } from '../../../lib/draft-review';
 import CardReviewPanel from '../../../components/CardReviewPanel';
-import { LotWithCards, CardItemWithImages } from '../../../lib/types';
+import { LotWithCards, CardItemWithImages, DEFAULT_LISTING_TYPE } from '../../../lib/types';
 import { isCardComplete as isCardReadyForExport } from '../../../lib/card-completeness';
 import { cardListingType, parseCardDefaults, CardDefaults, COMPLETED_DELETE_DAYS } from '../../../lib/card-fields';
 import { applyListEvent, readListEvents, type ListRun } from '../../../lib/list-progress';
@@ -977,7 +977,7 @@ export default function LotPage() {
           <DraftReview
             key={lotId}
             cards={lot.cardItems}
-            listingType={lot.exportProfile?.listingType ?? 'Auction'}
+            listingType={lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE}
             search={searchText}
             target={reviewTarget}
             onResetSearch={() => setSearchText('')}
@@ -991,7 +991,7 @@ export default function LotPage() {
           <MobileCardList
             onReview={openReview}
             cards={lot.cardItems}
-            lotListingType={lot.exportProfile?.listingType ?? 'Auction'}
+            lotListingType={lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE}
             searchText={searchText}
             onCardsChange={handleCardsChange}
             onCloneCard={handleCloneCard}
@@ -1003,7 +1003,7 @@ export default function LotPage() {
             <CardGrid
               onReview={openReview}
               cards={lot.cardItems}
-              lotListingType={lot.exportProfile?.listingType ?? 'Auction'}
+              lotListingType={lot.exportProfile?.listingType ?? DEFAULT_LISTING_TYPE}
               onCellChange={handleCellChange}
               onCardsChange={handleCardsChange}
               onCloneCard={handleCloneCard}

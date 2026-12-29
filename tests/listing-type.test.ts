@@ -75,6 +75,13 @@ function card(overrides: Partial<CardItem>): CardItem & { images: CardImage[] } 
 }
 
 describe('per-card listing format', () => {
+  it('defaults to Buy It Now without a saved format and keeps explicit auctions', () => {
+    const inherited = card({ listingType: null });
+    expect(cardListingType(inherited, null)).toBe('BuyItNow');
+    expect(cardListingType(inherited, { listingType: null })).toBe('BuyItNow');
+    expect(cardListingType(card({ listingType: 'Auction' }), null)).toBe('Auction');
+  });
+
   it('follows the lot default until the card is switched', () => {
     expect(cardListingType(card({ listingType: null }), profile)).toBe('Auction');
     expect(cardListingType(card({ listingType: null }), { listingType: 'BuyItNow' })).toBe('BuyItNow');
