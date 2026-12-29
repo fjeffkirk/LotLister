@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { z } from 'zod';
 import { cardVersion } from '../../card-drafts';
+import { withPhotoSlot } from '../../card-photo-queue';
 import { orderCardPhotos, photoSource, type OrderedPhoto, type StoredPhoto } from '../../card-photos';
 import { loadRemoteImage } from '../../etsy-drafts';
 import prisma from '../../prisma';
@@ -9,6 +10,8 @@ import { registerTool } from '../registry';
 import { McpToolResult, type McpContentBlock } from '../results';
 
 const MAX_CARDS = 12;
+// Limit the working canvas separately from how many cards a call returns.
+const TILES_PER_SHEET = 8;
 const MAX_PHOTO_IDS = 24;
 const MAX_OFFSET = 2_147_483_647;
 const SIDES = ['front', 'back'] as const;
@@ -51,7 +54,7 @@ async function tile(originalPath: string, lotId: string) {
     .toBuffer({ resolveWithObject: true });
 }
 
-// At most twelve reduced RGB tiles per sheet. Decode only one original at
+// At most eight reduced RGB tiles per sheet. Decode only one original at
 // a time, and keep missing sides in position so later pairs cannot shift.
 async function renderSheet(lotId: string, cards: SheetCard[], sides: readonly Side[]) {
   const columns = Math.min(cards.length, sides.length === 2 ? 2 : 4);
@@ -134,7 +137,7 @@ registerTool({
     if (!lot) throw new Error('Lot not found');
 
     const sides = side === 'all' ? SIDES : [side];
-    const perSheet = MAX_CARDS / sides.length;
+    const perSheet = TILES_PER_SHEET / sides.length;
     const cards = lot.cardItems.map((card, index) => {
       const { photos, flags } = orderCardPhotos(card.images);
       if (card._count.images > photos.length) flags.push('Photo IDs truncated. Use cards_images_get for all photos.');
@@ -149,7 +152,7 @@ registerTool({
     const content: McpContentBlock[] = [];
     for (let index = 0; index < cards.length; index += perSheet) {
       const group = cards.slice(index, index + perSheet);
-      const jpeg = await renderSheet(lotId, group, sides);
+      const jpeg = await withPhotoSlot(() => renderSheet(lotId, group, sides));
       content.push({ type: 'text', text: `Sheet ${group[0].sheet}, rows ${group[0].row}–${group[group.length - 1].row}` });
       content.push({ type: 'image', mimeType: 'image/jpeg', data: jpeg.toString('base64') });
     }

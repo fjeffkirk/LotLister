@@ -8,6 +8,7 @@ vi.mock('../lib/prisma', () => ({ default: { lot: { findFirst: mocks.findFirst }
 vi.mock('../lib/etsy-drafts', () => ({ loadRemoteImage: mocks.load }));
 
 import '../lib/mcp/tools/card-sheets';
+import { renderCardPhoto } from '../lib/card-photos-server';
 import { findTool, listTools } from '../lib/mcp/registry';
 
 const lotId = 'de318676-f4df-4e0a-a6a8-144ea623f613';
@@ -98,7 +99,7 @@ describe('private batch card photos', () => {
     expect((await sharp(sheets[0]).metadata()).format).toBe('jpeg');
   });
 
-  it('bounds both output size and downloads, returns two sheets at the page limit and handles an empty page', async () => {
+  it('caps each canvas at eight tiles without splitting a pair or losing page rows', async () => {
     lot(Array.from({ length: 12 }, (_, i) => [photo('f' + i, 0), photo('b' + i, 1)]));
     const bytes = await jpeg('#3164aa', 1);
     let active = 0, peak = 0;
@@ -112,15 +113,47 @@ describe('private batch card photos', () => {
     expect(peak).toBe(1);
     expect(mocks.load).toHaveBeenCalledTimes(24);
     expect(summary).toMatchObject({ nextOffset: null, hasMore: false, limit: 12 });
-    expect(summary.cards).toEqual(expect.arrayContaining([expect.objectContaining({ row: 7, sheet: 2 })]));
-    expect(sheets).toHaveLength(2);
+    expect(summary.cards).toMatchObject(Array.from({ length: 12 }, (_, i) => ({
+      row: i + 1, sheet: Math.floor(i / 4) + 1,
+    })));
+    expect(sheets).toHaveLength(3);
     for (const sheet of sheets) {
       const { width, height } = await sharp(sheet).metadata();
-      expect(width! * height!).toBeLessThan(3_000_000);
+      expect([width, height]).toEqual([1640, 1144]);
     }
+    const single = await read({ side: 'front' });
+    expect(single.sheets).toHaveLength(2);
+    expect(single.summary.cards).toMatchObject(Array.from({ length: 12 }, (_, i) => ({
+      row: i + 1, sheet: Math.floor(i / 8) + 1,
+    })));
+    expect(mocks.load).toHaveBeenCalledTimes(36);
     lot([], 12);
     const end = await read({ offset: 12 });
     expect(end.summary).toMatchObject({ nextOffset: null, hasMore: false, cards: [] });
     expect(end.sheets).toEqual([]);
+  });
+
+  it('shares the photo slot across overlapping sheets and detail requests, including a bad scan', async () => {
+    lot([[photo('front', 0), photo('back', 1)]]);
+    const bytes = await jpeg('#3164aa', 1);
+    let active = 0, peak = 0;
+    mocks.load.mockImplementation(async (url: string) => {
+      peak = Math.max(peak, ++active);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      active--;
+      if (url.endsWith('/back')) throw new Error('Unreadable back');
+      return { bytes };
+    });
+    const [first, second, detail] = await Promise.all([
+      read(), read(), renderCardPhoto(photo('detail', 0), lotId, 'high'),
+    ]);
+    expect(peak).toBe(1);
+    expect(mocks.load).toHaveBeenCalledTimes(5);
+    expect(detail).toMatchObject({ width: 240, height: 320 });
+    for (const result of [first, second]) {
+      expect(result.summary.cards).toMatchObject([{
+        photos: [{ side: 'front', status: 'ok' }, { side: 'back', status: 'unreadable' }],
+      }]);
+    }
   });
 });

@@ -397,23 +397,41 @@ async function publicLookup(host: string): Promise<string[]> {
 }
 
 export async function loadRemoteImage(raw: string): Promise<RemoteImage> {
+  // Remote card imports share a photo slot with local scans. A stalled
+  // transfer must release it, even across redirects or a slow body.
+  const signal = AbortSignal.timeout(15_000);
   let current = await assertPublicImageUrl(raw, publicLookup);
   for (let hop = 0; hop < 3; hop += 1) {
-    const response = await fetch(current, { redirect: 'manual', cache: 'no-store' });
+    const response = await fetch(current, { redirect: 'manual', cache: 'no-store', signal });
     if (response.status >= 300 && response.status < 400) {
+      await response.body?.cancel();
       const location = response.headers.get('location');
       if (!location) throw new Error('Image URL redirect had no destination');
       current = await assertPublicImageUrl(new URL(location, current).toString(), publicLookup);
       continue;
     }
-    if (!response.ok) throw new Error(`Image download failed (${response.status})`);
-    const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-    if (!ETSY_IMAGE_TYPES.has(type)) throw new Error('Image must be JPEG, PNG, or GIF');
-    const announced = Number(response.headers.get('content-length') ?? '');
-    if (Number.isFinite(announced) && announced > ETSY_IMAGE_MAX_BYTES) throw new Error('Image is larger than 10 MB');
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (bytes.length > ETSY_IMAGE_MAX_BYTES) throw new Error('Image is larger than 10 MB');
-    return { bytes, type, filename: current.pathname.split('/').pop() || 'image.jpg' };
+    const reader = response.body?.getReader();
+    try {
+      if (!response.ok) throw new Error(`Image download failed (${response.status})`);
+      const type = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
+      if (!ETSY_IMAGE_TYPES.has(type)) throw new Error('Image must be JPEG, PNG, or GIF');
+      const announced = Number(response.headers.get('content-length') ?? '');
+      if (announced > ETSY_IMAGE_MAX_BYTES) throw new Error('Image is larger than 10 MB');
+      if (!reader) throw new Error('Empty image download');
+      // Check the actual bytes as they arrive, including chunked responses.
+      const chunks: Uint8Array[] = [];
+      let length = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > ETSY_IMAGE_MAX_BYTES) throw new Error('Image is larger than 10 MB');
+        chunks.push(value);
+      }
+      return { bytes: Buffer.concat(chunks, length), type, filename: current.pathname.split('/').pop() || 'image.jpg' };
+    } finally {
+      await reader?.cancel().catch(() => {});
+    }
   }
   throw new Error('Image URL redirected too many times');
 }

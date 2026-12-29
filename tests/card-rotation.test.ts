@@ -70,6 +70,37 @@ function output(index = 0): UploadResult {
 }
 
 describe('photo rotation', () => {
+  it('keeps a detail read waiting until a concurrent rotation fails, then lets it finish', async () => {
+    const { renderCardPhoto } = await import('../lib/card-photos-server');
+    const source = { ...front, originalPath: 'https://example.test/rotate.png' };
+    const detail = { originalPath: 'https://example.test/detail.png' };
+    db.cardItem.findFirst.mockResolvedValueOnce({ ...initial, images: [source] });
+
+    let started!: () => void;
+    const rotating = new Promise<void>(resolve => { started = resolve; });
+    let release!: () => void;
+    const hold = new Promise<void>(resolve => { release = resolve; });
+    mocks.download.mockImplementationOnce(async () => {
+      started();
+      await hold;
+      throw new Error('Rotation source unavailable');
+    }).mockResolvedValueOnce({ bytes: original });
+
+    const rotation = rotate(owner, lot, [edit]);
+    await rotating;
+    const read = renderCardPhoto(detail, lot, 'high');
+    // Let the read reach the shared queue before releasing the rotation.
+    await new Promise<void>(resolve => setImmediate(resolve));
+    const downloadsWhileRotating = mocks.download.mock.calls.length;
+    release();
+    const [{ results }, rendered] = await Promise.all([rotation, read]);
+
+    expect(downloadsWhileRotating).toBe(1);
+    expect(mocks.download.mock.calls).toEqual([[source.originalPath], [detail.originalPath]]);
+    expect(results[0]).toMatchObject({ cardId: edit.cardId, status: 'error' });
+    expect(rendered).toMatchObject({ width: 400, height: 240 });
+  });
+
   it('rotates the full scan clockwise and produces the same uncropped thumbnail', async () => {
     const { results } = await rotate(owner, lot, [edit]);
     expect(results[0]).toMatchObject({ status: 'saved', cardId: 'card' });

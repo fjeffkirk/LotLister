@@ -7,6 +7,7 @@ import fs from 'fs/promises';
 import path from 'path';
 import sharp from 'sharp';
 import { imagePathToBrowserSrc } from './imageUrls';
+import { withPhotoSlot } from './card-photo-queue';
 
 // Keep Sharp from caching decoded images across requests (important on small Render instances)
 sharp.cache(false);
@@ -73,14 +74,14 @@ export async function saveImage(
 
   // Generate thumbnail (200px width, maintain aspect ratio)
   // .rotate() with no args auto-rotates based on EXIF orientation, then removes the tag
-  await sharp(originalPath)
+  await withPhotoSlot(() => sharp(originalPath)
     .rotate()
     .resize(200, 200, {
       fit: 'inside',
       withoutEnlargement: true,
     })
     .jpeg({ quality: 80 })
-    .toFile(thumbPath);
+    .toFile(thumbPath));
   
   // Return paths for database storage
   // Use simple relative format: uploads/lotId/filename

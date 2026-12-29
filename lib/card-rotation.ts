@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import sharp from 'sharp';
 import prisma from './prisma';
 import { cardVersion } from './card-drafts';
+import { withPhotoSlot } from './card-photo-queue';
 import { invalidateCardPreviews } from './card-listing-flow';
 import { photoSource, type StoredPhoto } from './card-photos';
 import { loadRemoteImage } from './etsy-drafts';
@@ -129,7 +130,8 @@ async function rotateOne(accountId: string, lotId: string, edit: CardRotationEdi
   // Stage sequentially to limit Sharp memory usage. No I/O while holding the card lock.
   const changes: { image: StoredPhoto; data: UploadResult }[] = [];
   for (const { image, degrees } of targets) {
-    changes.push({ image, data: await preparePhoto(lotId, image, degrees, created) });
+    const data = await withPhotoSlot(() => preparePhoto(lotId, image, degrees, created));
+    changes.push({ image, data });
   }
 
   return prisma.$transaction(async tx => {
