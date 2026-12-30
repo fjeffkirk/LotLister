@@ -109,14 +109,18 @@ describe('LotLister MCP policy', () => {
     expect(readNames).toEqual(expect.arrayContaining(['shopify_product_get', 'ebay_category_suggest', 'ebay_listing_defaults_get']));
     expect(readNames).not.toContain('ebay_listing_preview');
     expect(readNames).not.toContain('ebay_listing_create');
+    expect(readNames).toContain('ebay_listing_end_preview');
+    expect(readNames).not.toContain('ebay_listing_end_apply');
     expect(readNames).toContain('ebay_box_buddy_variants_preview');
     expect(readNames).not.toContain('ebay_box_buddy_variants_apply');
 
     const listing = await dispatchMcp({ jsonrpc: '2.0', id: 7, method: 'tools/list' }, { accountId: 'seller', scopes: ['lotlister.listings'], clientId: 'chatgpt' });
     const tools = (listing.body?.result as { tools: { name: string; annotations?: { readOnlyHint?: boolean } }[] }).tools;
-    expect(tools.map((tool) => tool.name).sort()).toEqual(['cards_listing_create', 'ebay_box_buddy_variants_apply', 'ebay_buyer_feedback_apply', 'ebay_listing_create', 'ebay_listing_defaults_update', 'ebay_listing_preview', 'ebay_purchase_feedback_apply']);
+    expect(tools.map((tool) => tool.name).sort()).toEqual(['cards_listing_create', 'ebay_box_buddy_variants_apply', 'ebay_buyer_feedback_apply', 'ebay_listing_create', 'ebay_listing_defaults_update', 'ebay_listing_end_apply', 'ebay_listing_preview', 'ebay_purchase_feedback_apply']);
     expect(tools.find((tool) => tool.name === 'ebay_listing_create')?.annotations?.readOnlyHint).toBe(false);
     expect(tools.find((tool) => tool.name === 'cards_listing_create')?.annotations?.readOnlyHint).toBe(false);
+    expect(findTool('ebay_listing_end_apply')?.destructive).toBe(true);
+    expect(() => registerTool({name:'ebay_bulk_end_apply',description:'blocked',effect:'listing',readOnly:false,destructive:true,inputSchema:{},handler:async()=>({})})).toThrow(/not available/);
 
     const denied = await dispatchMcp({
       jsonrpc: '2.0',

@@ -34,7 +34,7 @@ const PUBLISH_NAME = /publish|activate|unlist/i;
  * Register a tool on the single /mcp endpoint.
  * Add a new integration by calling this from lib/mcp/tools and importing that file
  * from lib/mcp/tools/index.ts. Do not add a second MCP URL.
- * Deletes, ending listings, and Etsy publishing stay blocked. New eBay listings come only from
+ * General deletes, ending listings, and Etsy publishing stay blocked except the narrow approved card-ending tool. New eBay listings come only from
  * ebay_listing_create, which needs lotlister.listings and a verified, seller-approved preview.
  * YouTube publishing is allowed; its destructive cleanup tools additionally need explicit channel activation.
  */
@@ -48,7 +48,10 @@ export function registerTool(tool: LotlisterTool): void {
       && Boolean(process.env.YOUTUBE_MEDIA_CLEANUP_CHANNEL_IDS?.trim());
   const approvedYoutubeCleanup = cleanupEnabled && tool.effect === 'youtube'
     && tool.destructive === true && tool.readOnly === false;
-  if ((DESTRUCTIVE_NAME.test(tool.name) && !approvedYoutubeCleanup) || (PUBLISH_NAME.test(tool.name) && !tool.name.startsWith('youtube_'))) {
+  const approvedCardEnding = tool.name === 'ebay_listing_end_apply' && tool.effect === 'listing'
+    && tool.destructive === true && tool.readOnly === false;
+  const isEndAction = /(?:^|_)end(?:_|$)/i.test(tool.name) && tool.readOnly !== true && tool.effect !== 'read';
+  if (((DESTRUCTIVE_NAME.test(tool.name) || isEndAction || tool.destructive === true) && !approvedYoutubeCleanup && !approvedCardEnding) || (PUBLISH_NAME.test(tool.name) && !tool.name.startsWith('youtube_'))) {
     throw new Error(`Tool ${tool.name} is not available. Publishing and destructive actions are not registered.`);
   }
   if (tools.some((existing) => existing.name === tool.name)) {
