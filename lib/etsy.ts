@@ -20,6 +20,7 @@ import { resolveImagePath } from './storage';
 import { getComparisonDates, type DateRangeKey } from './dates';
 import type { DashboardSection, EtsyData } from './dashboard-types';
 import type { EbayListEvent } from './list-progress';
+import { allocateMarketplaceSales, marketplaceSaleKind, productExpenseShare } from './marketplace-sales';
 import { buildMarginCatalog, etsyAdCost, etsyPlatformCost, etsyErrorText, etsyMoney, etsyRangeProfit, etsyTags, etsyTitle, plainDescription, shopFromEtsyPayload, whenMadeFromYear, type EtsyMarginLine } from './etsy-listing';
 import { getAppSettings } from './queries/app-settings';
 
@@ -633,6 +634,7 @@ interface EtsyReceipt {
     title?: string;
     quantity?: number;
     sku?: string;
+    listing_id?: number;
     variations?: { formatted_name?: string; formatted_value?: string }[];
     price?: { amount?: number; divisor?: number };
   }[];
@@ -649,13 +651,14 @@ function receiptRevenue(receipt: EtsyReceipt): number {
   return receiptParts(receipt).merchandise;
 }
 
-function receiptLines(receipt: EtsyReceipt): EtsyMarginLine[] {
+function receiptLines(receipt: EtsyReceipt): (EtsyMarginLine & { listingId?: string })[] {
   return (receipt.transactions ?? []).map((line) => ({
     amount: etsyMoney(line.price) * (line.quantity || 1),
     quantity: line.quantity || 1,
     options: line.variations?.map((v) => v.formatted_value || "").join(" ") || "",
     sku: line.sku,
     title: line.title,
+    listingId: line.listing_id == null ? undefined : String(line.listing_id),
   }));
 }
 
@@ -707,16 +710,43 @@ function dailyRevenue(from: Date, to: Date, receipts: EtsyReceipt[], kind:'sales
   return days.map((day) => Math.round((totals.get(day) ?? 0) * 100) / 100);
 }
 
-function dailyProfitSeries(
-  from: Date,
-  to: Date,
-  receipts: EtsyReceipt[],
-  catalog: ReturnType<typeof buildMarginCatalog>,
-  marginRate: number,
-  totalAds: number,
-  totalPlatformFees: number,
-  averageFreeShippingCost: number
-): number[] {
+function classifyEtsyReceipts(receipts: EtsyReceipt[], catalog: ReturnType<typeof buildMarginCatalog>, marginRate: number, cardIds: Set<string>) {
+  return receipts.map((receipt) => {
+    const parts = receiptParts(receipt);
+    const lines = receiptLines(receipt).map((line) => ({
+      ...line, kind: marketplaceSaleKind({ ...line, knownCard: Boolean(line.listingId && cardIds.has(line.listingId)) }, catalog, marginRate),
+    }));
+    const split = allocateMarketplaceSales(lines, parts.merchandise);
+    return {
+      timestamp: receipt.created_timestamp ?? 0,
+      ...split,
+      product: split.productShare > 0 ? {
+        merchandise: split.productSales,
+        shipping: parts.shipping * split.productShare,
+        lines: lines.filter((line) => line.kind === 'product'),
+      } : null,
+    };
+  });
+}
+
+type ClassifiedReceipt = ReturnType<typeof classifyEtsyReceipts>[number];
+function classifiedEtsyProfit(receipts: ClassifiedReceipt[], catalog: ReturnType<typeof buildMarginCatalog>, marginRate: number, ads: number | null, fees: number | null, freeShipEach: number) {
+  const productSales = receipts.reduce((n, r) => n + r.productSales, 0);
+  const cardSales = receipts.reduce((n, r) => n + r.cardSales, 0);
+  const unclassifiedSales = receipts.reduce((n, r) => n + r.unclassifiedSales, 0);
+  const share = productExpenseShare(productSales, cardSales + unclassifiedSales);
+  const round = (value: number) => Math.round(value * 100) / 100;
+  const productAdSpend = ads == null ? null : round(ads * share);
+  const productPlatformFees = fees == null ? null : round(fees * share);
+  const profit = etsyRangeProfit(receipts.flatMap((r) => r.product ? [r.product] : []), catalog, marginRate, productAdSpend ?? 0, productPlatformFees ?? 0, freeShipEach);
+  return { ...profit, cardSales: round(cardSales), productSales: round(productSales), unclassifiedSales: round(unclassifiedSales), productAdSpend, productPlatformFees };
+}
+
+function dailyClassifiedSeries(
+  from: Date, to: Date, receipts: ClassifiedReceipt[],
+  catalog: ReturnType<typeof buildMarginCatalog>, marginRate: number,
+  productAds: number, productFees: number, averageFreeShippingCost: number,
+) {
   const format = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
   const days: string[] = [];
   for (let time = from.getTime(); time <= to.getTime(); time += 24 * 60 * 60 * 1000) {
@@ -725,24 +755,17 @@ function dailyProfitSeries(
   }
   const end = format.format(to);
   if (days[days.length - 1] !== end) days.push(end);
-  const byDay = new Map<string, EtsyReceipt[]>(days.map((day) => [day, []]));
-  for (const receipt of receipts) {
-    if (!receipt.created_timestamp) continue;
-    const key = format.format(new Date(receipt.created_timestamp * 1000));
-    byDay.get(key)?.push(receipt);
-  }
-  const adsPerDay = days.length > 0 ? totalAds / days.length : 0;
-  return days.map((day) => {
-    const list = byDay.get(day) ?? [];
-    return etsyRangeProfit(
-      list.map((receipt) => ({ ...receiptParts(receipt), lines: receiptLines(receipt) })),
-      catalog,
-      marginRate,
-      adsPerDay,
-      days.length ? totalPlatformFees / days.length : 0,
+  const byDay = new Map<string, ClassifiedReceipt[]>(days.map((day) => [day, []]));
+  for (const receipt of receipts) if (receipt.timestamp) byDay.get(format.format(new Date(receipt.timestamp * 1000)))?.push(receipt);
+  return {
+    dailyCardSales: days.map((day) => Math.round((byDay.get(day) ?? []).reduce((n, r) => n + r.cardSales, 0) * 100) / 100),
+    dailyProfit: days.map((day) => etsyRangeProfit(
+      (byDay.get(day) ?? []).flatMap((r) => r.product ? [r.product] : []), catalog, marginRate,
+      days.length ? productAds / days.length : 0,
+      days.length ? productFees / days.length : 0,
       averageFreeShippingCost
-    ).profit;
-  });
+    ).profit),
+  };
 }
 
 function summarize(receipts: EtsyReceipt[]) {
@@ -838,25 +861,16 @@ export async function getEtsyDashboard(
     const catalog = buildMarginCatalog(products.map((product) => ({
       sku: product.sku,
       title: product.title,
-      marginPercent: product.marginPercentOverride,
+      marginPercent: product.marginPercentOverride ?? marginRate * 100,
       sellingPrice: product.sellingPrice == null ? null : Number(product.sellingPrice),
     })));
-    const profit = etsyRangeProfit(
-      current.map((receipt) => ({ ...receiptParts(receipt), lines: receiptLines(receipt) })),
-      catalog,
-      marginRate,
-      ads ?? 0,
-      platformFees ?? 0,
-      freeShipEach,
-    );
-    const priorProfit = etsyRangeProfit(
-      prior.map((receipt) => ({ ...receiptParts(receipt), lines: receiptLines(receipt) })),
-      catalog,
-      marginRate,
-      priorAds ?? 0,
-      priorPlatformFees ?? 0,
-      freeShipEach,
-    );
+    const listingIds = [...new Set([...current, ...prior].flatMap((receipt) => receiptLines(receipt).flatMap((line) => line.listingId ? [line.listingId] : [])))];
+    const cards = listingIds.length ? await prisma.cardItem.findMany({ where: { lot: { userEmail }, etsyListingId: { in: listingIds } }, select: { etsyListingId: true } }) : [];
+    const cardIds = new Set(cards.flatMap((card) => card.etsyListingId ? [card.etsyListingId] : []));
+    const classified = classifyEtsyReceipts(current, catalog, marginRate, cardIds);
+    const priorClassified = classifyEtsyReceipts(prior, catalog, marginRate, cardIds);
+    const profit = classifiedEtsyProfit(classified, catalog, marginRate, ads, platformFees, freeShipEach);
+    const priorProfit = classifiedEtsyProfit(priorClassified, catalog, marginRate, priorAds, priorPlatformFees, freeShipEach);
     return {
       status: 'ok',
       data: {
@@ -869,6 +883,11 @@ export async function getEtsyDashboard(
         marginSource: profit.marginSource,
         profit: profit.profit,
         productProfit: profit.productProfit,
+        productSales: profit.productSales,
+        cardSales: profit.cardSales,
+        unclassifiedSales: profit.unclassifiedSales,
+        productAdSpend: profit.productAdSpend,
+        productPlatformFees: profit.productPlatformFees,
         postage: profit.postage,
         platformFees,
         fees: ads,
@@ -879,12 +898,13 @@ export async function getEtsyDashboard(
         dailyWithShipping: dailyRevenue(window.from,window.to,current,'gross'),
         dailyUnits: dailyRevenue(window.from,window.to,current,'units'),
         dailyOrders: dailyRevenue(window.from,window.to,current,'orders'),
-        dailyProfit: dailyProfitSeries(window.from, window.to, current, catalog, marginRate, ads ?? 0, platformFees ?? 0, freeShipEach),
+        ...dailyClassifiedSeries(window.from, window.to, classified, catalog, marginRate, profit.productAdSpend ?? 0, profit.productPlatformFees ?? 0, freeShipEach),
         prior: {
           daily: dailyRevenue(prevFrom,prevTo,prior,'gross'),
           dailyOrders: dailyRevenue(prevFrom,prevTo,prior,'orders'),
           dailyUnits: dailyRevenue(prevFrom,prevTo,prior,'units'),
-          dailyProfit: dailyProfitSeries(prevFrom, prevTo, prior, catalog, marginRate, priorAds ?? 0, priorPlatformFees ?? 0, freeShipEach),
+          ...dailyClassifiedSeries(prevFrom, prevTo, priorClassified, catalog, marginRate, priorProfit.productAdSpend ?? 0, priorProfit.productPlatformFees ?? 0, freeShipEach),
+          cardSales: priorProfit.cardSales,
           shipping:previous.shipping,
           revenue: Math.round(previous.revenue * 100) / 100,
           profit: priorProfit.profit,

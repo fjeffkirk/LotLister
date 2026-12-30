@@ -10,6 +10,7 @@ import { readOrderOptions } from './ebay-variants';
 
 import prisma from './prisma';
 import { buildMarginCatalog, marketplaceItemCost, type MarginCatalog } from './etsy-listing';
+import { allocateMarketplaceSales, marketplaceSaleKind, productExpenseShare } from './marketplace-sales';
 import {
   decodeXml,
   EbayCredentials,
@@ -60,6 +61,7 @@ interface OrderLineItem {
   sku?: string;
   variationAspects?: {name:string;value:string}[];
   legacyItemId?: string;
+  categoryId?: string;
   title?: string;
   quantity?: number;
   lineItemCost?: Amount;
@@ -112,9 +114,11 @@ function applyAdFees(summary: SalesSummary, adFees: number | null) {
   summary.adFees = adFees;
   if (adFees != null) {
     summary.net = round2(summary.net - adFees);
-    if (summary.estimatedProfit != null) summary.estimatedProfit = round2(summary.estimatedProfit - adFees);
-    if (summary.dailyProfit && summary.dailyProfit.length > 0 && adFees !== 0) {
-      const perDay = adFees / summary.dailyProfit.length;
+    const productAds = round2(adFees * productExpenseShare(summary.productSales ?? 0, summary.excludedGrossSales ?? ((summary.cardSales ?? 0) + (summary.unclassifiedSales ?? 0))));
+    summary.productAdFees = productAds;
+    if (summary.estimatedProfit != null) summary.estimatedProfit = round2(summary.estimatedProfit - productAds);
+    if (summary.dailyProfit && summary.dailyProfit.length > 0 && productAds !== 0) {
+      const perDay = productAds / summary.dailyProfit.length;
       summary.dailyProfit = summary.dailyProfit.map((v) => round2(v - perDay));
     }
   }
@@ -193,21 +197,29 @@ function orderGross(order: Order): number {
  * card acquisition costs are not known. Unmatched items use the configured default.
  * Preserve net proceeds separately; never label them profit.
  */
-function orderMarginCost(order: Order, catalog: MarginCatalog, fallbackRate: number) {
+function orderMarginCost(order: Order, catalog: MarginCatalog, fallbackRate: number, cardIds: Set<string>, productIds: Set<string>) {
   const lines = (order.lineItems ?? []).map((line) => ({
     amount: amount(line.lineItemCost),
     quantity: line.quantity ?? 1,
     sku: line.sku,
     title: line.title,
     options: line.variationAspects?.map((option) => option.value).join(' ') || '',
+    knownCard: Boolean(line.legacyItemId && cardIds.has(line.legacyItemId)),
+    knownProduct: Boolean(line.legacyItemId && productIds.has(line.legacyItemId)),
+    categoryId: line.categoryId,
   }));
   const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0);
   const merchandise = order.pricingSummary?.priceSubtotal?.value != null
     ? amount(order.pricingSummary.priceSubtotal) - Math.abs(amount(order.pricingSummary.priceDiscount))
     : lineTotal;
-  const costs = lines.map((line) => marketplaceItemCost(line, catalog, fallbackRate));
+  const sorted = lines.map((line) => ({ ...line, kind: marketplaceSaleKind(line, catalog, fallbackRate) }));
+  const sales = allocateMarketplaceSales(sorted, merchandise, orderRefunds(order));
+  const costs = sorted.filter((line) => line.kind === 'product').map((line) => marketplaceItemCost(line, catalog, fallbackRate));
   return {
-    merchandise,
+    ...sales,
+    merchandise: sales.productSales,
+    productFees: amount(order.totalMarketplaceFee) * sales.productShare,
+    productRefunds: orderRefunds(order) * sales.productShare,
     itemCost: costs.reduce((sum, line) => sum + line.cost, 0),
     defaultCostLines: costs.filter((line) => !line.matched).length,
   };
@@ -427,21 +439,25 @@ async function resolvePlayers(
   creds: EbayCredentials,
   accessToken: string,
   deferRemoteLookups = false
-): Promise<{ players: Map<string, string | null>; pending: number }> {
+): Promise<{ players: Map<string, string | null>; pending: number; cardIds: Set<string>; productIds: Set<string> }> {
+  const cardIds = new Set<string>(), productIds = new Set<string>();
   const players = new Map<string, string | null>();
   const unique = [...new Set(itemIds)];
 
   for (let i = 0; i < unique.length; i += 500) {
     const chunk = unique.slice(i, i + 500);
-    const [cards, cached] = await Promise.all([
+    const [cards, cached, mappedProducts] = await Promise.all([
       prisma.cardItem.findMany({
         where: { ebayItemId: { in: chunk }, lot: { userEmail } },
         select: { ebayItemId: true, name: true },
       }),
       prisma.ebayItemPlayer.findMany({ where: { itemId: { in: chunk } } }),
+      prisma.ebayProductListing.findMany({ where: { userEmail, ebayItemId: { in: chunk } }, select: { ebayItemId: true } }),
     ]);
+    for (const product of mappedProducts) if (product.ebayItemId) productIds.add(product.ebayItemId);
     for (const row of cached) players.set(row.itemId, normalizePlayer(row.player));
     for (const card of cards) {
+      if (card.ebayItemId) cardIds.add(card.ebayItemId);
       const name = normalizePlayer(card.name);
       if (card.ebayItemId && name) players.set(card.ebayItemId, name);
     }
@@ -450,13 +466,13 @@ async function resolvePlayers(
   const missing = unique.filter((id) => !players.has(id));
   if (deferRemoteLookups) {
     schedulePlayerBackfill(userEmail, missing, creds, accessToken);
-    return { players, pending: missing.length };
+    return { players, pending: missing.length, cardIds, productIds };
   }
 
   const batch = missing.slice(0, PLAYER_LOOKUPS_PER_LOAD);
   await fetchMissingPlayers(batch, creds, accessToken, players);
 
-  return { players, pending: unique.filter((id) => !players.has(id)).length };
+  return { players, pending: unique.filter((id) => !players.has(id)).length, cardIds, productIds };
 }
 
 // ---------------------------------------------------------------------------
@@ -474,13 +490,15 @@ function buildRangeStats(
   tzOffsetMinutes: number,
   players: Map<string, string | null>,
   catalog: MarginCatalog,
-  fallbackRate: number
+  fallbackRate: number,
+  cardIds: Set<string>, productIds: Set<string>
 ): RangeStats {
   const since = now - days * DAY_MS;
   const today = localDay(now, tzOffsetMinutes);
   const daily = new Array<number>(days).fill(0);
+  const dailyCardSales = daily.slice();
   let gross = 0;
-  let itemCost = 0, estimatedProfit = 0, defaultCostLines = 0;
+  let itemCost = 0, estimatedProfit = 0, defaultCostLines = 0, productSales = 0, cardSales = 0, unclassifiedSales = 0, excludedGrossSales = 0, productFees = 0;
   let fees = 0;
   let refunds = 0;
   let orderCount = 0;
@@ -495,15 +513,16 @@ function buildRangeStats(
 
     const orderGrossValue = orderGross(order);
     gross += orderGrossValue;
-    const cost = orderMarginCost(order, catalog, fallbackRate);
+    const cost = orderMarginCost(order, catalog, fallbackRate, cardIds, productIds);
+    productSales += cost.productSales; cardSales += cost.cardSales; unclassifiedSales += cost.unclassifiedSales; excludedGrossSales += cost.excludedGrossSales; productFees += cost.productFees;
     itemCost += cost.itemCost; defaultCostLines += cost.defaultCostLines;
-    estimatedProfit += cost.merchandise - cost.itemCost - amount(order.totalMarketplaceFee) - orderRefunds(order);
+    estimatedProfit += cost.merchandise - cost.itemCost - cost.productFees - cost.productRefunds;
     fees += amount(order.totalMarketplaceFee);
     refunds += orderRefunds(order);
     orderCount += 1;
 
     const bucket = days - 1 - (today - localDay(created, tzOffsetMinutes));
-    if (bucket >= 0 && bucket < days) daily[bucket] += orderGrossValue;
+    if (bucket >= 0 && bucket < days) { daily[bucket] += orderGrossValue; dailyCardSales[bucket] += cost.cardSales; }
 
     for (const line of order.lineItems ?? []) {
       const quantity = line.quantity ?? 1;
@@ -536,6 +555,8 @@ function buildRangeStats(
       estimatedProfit: round2(estimatedProfit),
       itemCost: round2(itemCost),
       defaultCostLines,
+      productSales: round2(productSales), cardSales: round2(cardSales), unclassifiedSales: round2(unclassifiedSales), excludedGrossSales: round2(excludedGrossSales), productFees: round2(productFees),
+      dailyCardSales: dailyCardSales.map(round2),
       fees: round2(fees),
       adFees: null,
       refunds: round2(refunds),
@@ -563,16 +584,17 @@ function buildWindowStats(
   to: Date,
   players: Map<string, string | null>,
   catalog: MarginCatalog,
-  fallbackRate: number
+  fallbackRate: number,
+  cardIds: Set<string>, productIds: Set<string>
 ): RangeStats {
   const fromMs = from.getTime();
   const toMs = to.getTime();
   const start = nyDay(fromMs);
   const days = Math.max(1, nyDay(toMs) - start + 1);
   const daily = new Array<number>(days).fill(0);
-  const dailyOrders = daily.slice(), dailyUnits = daily.slice(), dailyProfit = daily.slice();
+  const dailyOrders = daily.slice(), dailyUnits = daily.slice(), dailyProfit = daily.slice(), dailyCardSales = daily.slice();
   let gross = 0;
-  let itemCost = 0, estimatedProfit = 0, defaultCostLines = 0;
+  let itemCost = 0, estimatedProfit = 0, defaultCostLines = 0, productSales = 0, cardSales = 0, unclassifiedSales = 0, excludedGrossSales = 0, productFees = 0;
   let fees = 0;
   let refunds = 0;
   let orderCount = 0;
@@ -589,8 +611,9 @@ function buildWindowStats(
     const orderFee = amount(order.totalMarketplaceFee);
     const orderRefund = orderRefunds(order);
     gross += orderGrossValue;
-    const cost = orderMarginCost(order, catalog, fallbackRate);
-    const profit = cost.merchandise - cost.itemCost - orderFee - orderRefund;
+    const cost = orderMarginCost(order, catalog, fallbackRate, cardIds, productIds);
+    productSales += cost.productSales; cardSales += cost.cardSales; unclassifiedSales += cost.unclassifiedSales; excludedGrossSales += cost.excludedGrossSales; productFees += cost.productFees;
+    const profit = cost.merchandise - cost.itemCost - cost.productFees - cost.productRefunds;
     itemCost += cost.itemCost; defaultCostLines += cost.defaultCostLines;
     estimatedProfit += profit;
     fees += orderFee;
@@ -603,6 +626,7 @@ function buildWindowStats(
       dailyOrders[bucket]++;
       dailyUnits[bucket] += (order.lineItems||[]).reduce((sum,line)=>sum+(line.quantity??1),0);
       dailyProfit[bucket] += profit;
+      dailyCardSales[bucket] += cost.cardSales;
     }
 
     for (const line of order.lineItems ?? []) {
@@ -635,6 +659,8 @@ function buildWindowStats(
       estimatedProfit: round2(estimatedProfit),
       itemCost: round2(itemCost),
       defaultCostLines,
+      productSales: round2(productSales), cardSales: round2(cardSales), unclassifiedSales: round2(unclassifiedSales), excludedGrossSales: round2(excludedGrossSales), productFees: round2(productFees),
+      dailyCardSales: dailyCardSales.map(round2),
       fees: round2(fees),
       adFees: null,
       refunds: round2(refunds),
@@ -708,13 +734,13 @@ async function fetchSales(
     prisma.catalogItem.findMany({ where: { type: "product", status: "active" }, select: { sku: true, title: true, marginPercentOverride: true, sellingPrice: true } }),
   ]);
   const fallbackRate = Math.max(0, Math.min(100, settings?.defaultMarginPercent ?? 35)) / 100;
-  const catalog = buildMarginCatalog(products.map((product) => ({ sku: product.sku, title: product.title, marginPercent: product.marginPercentOverride, sellingPrice: product.sellingPrice == null ? null : Number(product.sellingPrice) })));
+  const catalog = buildMarginCatalog(products.map((product) => ({ sku: product.sku, title: product.title, marginPercent: product.marginPercentOverride ?? fallbackRate * 100, sellingPrice: product.sellingPrice == null ? null : Number(product.sellingPrice) })));
   const orders = rawOrders.filter(isCountableSale);
 
   const itemIds = orders.flatMap((order) =>
     (order.lineItems ?? []).map((line) => line.legacyItemId).filter((id): id is string => Boolean(id))
   );
-  const { players, pending } = await resolvePlayers(
+  const { players, pending, cardIds, productIds } = await resolvePlayers(
     userEmail,
     itemIds,
     creds,
@@ -722,15 +748,15 @@ async function fetchSales(
     Boolean(options?.deferPlayerLookups)
   );
 
-  const focus = window ? buildWindowStats(orders, window.from, window.to, players, catalog, fallbackRate) : null;
+  const focus = window ? buildWindowStats(orders, window.from, window.to, players, catalog, fallbackRate, cardIds, productIds) : null;
   const ranges = focus
     ? ({ '7': focus, '30': focus, '90': focus } as SalesData['ranges'])
     : (Object.fromEntries(
-        DASHBOARD_RANGES.map((days) => [String(days), buildRangeStats(orders, days, now, tzOffsetMinutes, players, catalog, fallbackRate)])
+        DASHBOARD_RANGES.map((days) => [String(days), buildRangeStats(orders, days, now, tzOffsetMinutes, players, catalog, fallbackRate, cardIds, productIds)])
       ) as SalesData['ranges']);
 
   const selectedFocus = focus ?? ranges['30'];
-  const priorStats = comparison ? buildWindowStats(orders, comparison.prevFrom, comparison.prevTo, players, catalog, fallbackRate) : null;
+  const priorStats = comparison ? buildWindowStats(orders, comparison.prevFrom, comparison.prevTo, players, catalog, fallbackRate, cardIds, productIds) : null;
   if (window) {
     applyAdFees(selectedFocus.summary, currentAds);
     if (priorStats && priorAds != null) applyAdFees(priorStats.summary, priorAds);
@@ -744,6 +770,7 @@ async function fetchSales(
         gross: priorStats.summary.gross,
         net: priorStats.summary.net,
         estimatedProfit: priorStats.summary.estimatedProfit,
+        cardSales: priorStats.summary.cardSales, dailyCardSales: priorStats.summary.dailyCardSales,
         orders: priorStats.summary.orders,
         units: priorStats.summary.units,
       }

@@ -26,13 +26,13 @@ const periods = {
   custom: 'Custom dates',
 };
 type Period = keyof typeof periods;
-const metrics = ['Sales', 'Orders', 'Items sold', 'Est. profit'];
-const isMoneyMetric = (index: number) => index === 0 || index === 3;
+const metrics = ['Sales', 'Orders', 'Items sold', 'Card Sales', 'Est. profit'];
+const isMoneyMetric = (index: number) => index === 0 || index === 3 || index === 4;
 const metricValue = (index: number, v: number) => (isMoneyMetric(index) ? money(v) : v.toLocaleString());
 const offset = (day: string, n: number) =>
   new Date(Date.parse(day + 'T00:00Z') + n * 86400000).toISOString().slice(0, 10);
 
-const OVERVIEW_SNAP_PREFIX = 'lotlister.overviewDash.v2:';
+const OVERVIEW_SNAP_PREFIX = 'lotlister.overviewDash.v3:';
 type PartialDash = Partial<DashboardData>;
 
 function readDashSnap(query: string): PartialDash | null {
@@ -57,6 +57,9 @@ type Figures = {
   dailyOrders?: number[];
   dailyUnits?: number[];
   dailyProfit?: number[];
+  dailyCardSales?: number[];
+  cardSales?: number;
+  unclassifiedSales?: number;
   orders: number;
   units: number;
   revenue: number;
@@ -90,7 +93,7 @@ function chartData(data: PartialDash | null) {
       p = data.sales.data.prior;
     if (s) {
       values.ebay = {
-        now: { ...s, revenue: s.gross, profit: s.estimatedProfit ?? 0, marketplaceFees: s.fees, adSpend: s.adFees ?? 0, dailyProfit: s.dailyProfit || [] },
+        now: { ...s, revenue: s.gross, profit: s.estimatedProfit ?? 0, marketplaceFees: s.productFees, adSpend: s.productAdFees ?? 0, dailyProfit: s.dailyProfit || [] },
         prior: p && {
           ...p,
           revenue: p.gross,
@@ -111,8 +114,8 @@ function chartData(data: PartialDash | null) {
         dailyProfit: e.dailyProfit || [],
         revenue: e.revenue + e.shipping,
         profit: e.profit ?? 0,
-        marketplaceFees: e.platformFees,
-        adSpend: e.fees ?? 0,
+        marketplaceFees: e.productPlatformFees,
+        adSpend: e.productAdSpend ?? 0,
       },
       prior: p && {
         ...p,
@@ -375,12 +378,12 @@ export default function Home() {
   const missing = sources.filter((s) => !byStore[s] && !pendingStores.includes(s));
   const totals = (mode: 'now' | 'prior') => {
     const figures = included.map((s) => byStore[s]![mode]);
-    const sums = ([0, 1, 2, 3] as const).map((i) =>
-      figures.reduce((n, x) => n + (x ? [x.revenue, x.orders, x.units, x.profit][i] : 0), 0),
+    const sums = ([0, 1, 2, 3, 4] as const).map((i) =>
+      figures.reduce((n, x) => n + (x ? [x.revenue, x.orders, x.units, x.cardSales ?? 0, x.profit][i] : 0), 0),
     );
     const series = Array.from({ length: valid ? days : 0 }, (_, i) =>
       figures.reduce(
-        (n, x) => n + (x ? [x.daily, x.dailyOrders, x.dailyUnits, x.dailyProfit][metric]?.[i] || 0 : 0),
+        (n, x) => n + (x ? [x.daily, x.dailyOrders, x.dailyUnits, x.dailyCardSales, x.dailyProfit][metric]?.[i] || 0 : 0),
         0,
       ),
     );
@@ -388,14 +391,15 @@ export default function Home() {
   };
   const now = totals('now'),
     prior = totals('prior');
+  const unclassifiedSales = included.reduce((n, s) => n + (byStore[s]!.now.unclassifiedSales || 0), 0);
   const estAdSpend = included.reduce((n, s) => n + (byStore[s]!.now.adSpend || 0), 0);
   const isSyncing = pendingStores.length > 0;
   const pendingNames = pendingStores.map((s) => channels[s]).join(', ');
   const opsSyncing = loading.length > 0;
   const canShow = !!data && !!included.length;
   const annualProfit =
-    canShow && !isSyncing && missing.length === 0 && valid && lastQueryRef.current === query && Number.isFinite(now.sums[3])
-      ? (now.sums[3] / days) * 365
+    canShow && !isSyncing && missing.length === 0 && valid && lastQueryRef.current === query && Number.isFinite(now.sums[4])
+      ? (now.sums[4] / days) * 365
       : null;
   const loaded = available.length > 0;
   const production = rows.filter((r) => !r.issue && r.family !== 'Pick & pack');
@@ -461,15 +465,15 @@ export default function Home() {
             <div className="kpis">
               {metrics.map((name, i) => {
                 const delta =
-                  i === 3
-                    ? prior.sums[3] !== 0
-                      ? ((now.sums[3] - prior.sums[3]) / Math.abs(prior.sums[3])) * 100
+                  i === 4
+                    ? prior.sums[4] !== 0
+                      ? ((now.sums[4] - prior.sums[4]) / Math.abs(prior.sums[4])) * 100
                       : null
                     : prior.sums[i] > 0
                       ? (now.sums[i] / prior.sums[i] - 1) * 100
                       : null;
                 const profitSub =
-                  i === 3 && canShow
+                  i === 4 && canShow
                     ? delta == null
                       ? `Est. ads ${money(estAdSpend)}`
                       : `${delta > 0 ? '+' : ''}${delta.toFixed(1)}% · ads ${money(estAdSpend)}`
@@ -478,6 +482,7 @@ export default function Home() {
                 return (
                   <button
                     key={name}
+                    title={i === 3 ? "Collectible card merchandise sales; excluded from estimated product profit" : undefined}
                     aria-pressed={i === metric}
                     className={i === metric ? 'chosen' : ''}
                     onClick={() => setMetric(i)}
@@ -490,7 +495,7 @@ export default function Home() {
                       </>
                     ) : (
                       <>
-                        <b className={(i === 3 && canShow && now.sums[3] < 0 ? 'negative' : '') + pulseCls}>
+                        <b className={(i === 4 && canShow && now.sums[4] < 0 ? 'negative' : '') + pulseCls}>
                           {canShow ? metricValue(i, now.sums[i]) : '—'}
                         </b>
                         <small className={(delta != null && delta < 0 ? 'negative' : '') + pulseCls}>
@@ -521,8 +526,15 @@ export default function Home() {
               </div>
             )}
             {canShow && metric === 3 && (
+              <div className="profit-projection" style={{display: 'block'}}>
+                <p className="projection-label">Collectible card sales only</p>
+                <p className="projection-note">Card merchandise receipts, not profit. Shipping and card acquisition cost are not included. Card sales are excluded from estimated product profit.</p>
+                {unclassifiedSales > 0 && <p className="projection-note">{money(unclassifiedSales)} of unidentified merchandise is also excluded from estimated profit until classified.</p>}
+              </div>
+            )}
+            {canShow && metric === 4 && (
               <div className="profit-projection" style={{ display: 'block' }}>
-                <p className="projection-label">Before advertising: {money(now.sums[3] + estAdSpend)}</p>
+                <p className="projection-label">Before advertising: {money(now.sums[4] + estAdSpend)}</p>
                 {included.map((id) => {
                   const f = byStore[id]!.now;
                   return <p key={id} className="projection-note">
@@ -530,11 +542,13 @@ export default function Home() {
                     {f.itemCost != null ? `item cost ${money(f.itemCost)} · ` : ''}
                     {f.marketplaceFees != null ? `fees ${money(f.marketplaceFees)} · ` : ''}
                     {f.postage != null && f.postage !== 0 ? `estimated postage ${money(f.postage)} · ` : ''}
-                    ads {money(f.adSpend ?? 0)} · estimated profit {money(f.profit)}
+                    ads {money(f.adSpend ?? 0)} · estimated product profit {money(f.profit)}
+                    {f.cardSales ? ` · card sales excluded ${money(f.cardSales)}` : ''}
                     {f.defaultCostLines ? ` · ${f.defaultCostLines} item lines use default margin` : ''}
                   </p>;
                 })}
-                <p className="projection-note">Ads are period expenses, not per-item charges. Paid shipping is assumed to break even. Actual label costs, Shopify processing fees and card acquisition costs may be unavailable.</p>
+                {unclassifiedSales > 0 && <p className="projection-note">{money(unclassifiedSales)} unidentified marketplace merchandise is excluded pending classification.</p>}
+                <p className="projection-note">Ads are period expenses, not per-item charges. Paid shipping is assumed to break even. Card sales and their allocated marketplace fees/refunds are excluded. Unknown marketplace merchandise is excluded until classified. Actual label costs and Shopify processing fees may be unavailable.</p>
               </div>
             )}
             {canShow ? (
@@ -828,7 +842,7 @@ export default function Home() {
           </section>
         </div>
         <p className="fine">
-          Sales include buyer-paid shipping before tax where available. Est. profit uses configured product margins, known marketplace fees, estimated free postage, and ad spending. Paid shipping is assumed to break even; actual label costs, Shopify processing fees and actual card acquisition costs are not fully included.
+          Sales include buyer-paid shipping before tax where available. Card Sales is collectible merchandise only, separate from estimated product profit. Est. profit excludes card and unidentified merchandise, uses product margins, allocated marketplace fees, estimated free postage and product ad spending. Paid shipping is assumed break-even; actual label costs and Shopify processing fees may be unavailable.
           Date filters apply to sales and profit. Open orders and production always show current outstanding work.
         </p>
       </main>

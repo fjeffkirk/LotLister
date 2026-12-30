@@ -15,6 +15,13 @@ export interface SalesSummary {
   estimatedProfit?: number;
   itemCost?: number;
   defaultCostLines?: number;
+  productSales?: number;
+  cardSales?: number;
+  unclassifiedSales?: number;
+  excludedGrossSales?: number;
+  productFees?: number;
+  productAdFees?: number | null;
+  dailyCardSales?: number[];
   fees: number;
   /** Promoted listing charges in this range. Null when eBay did not return the finances ledger. */
   adFees: number | null;
@@ -55,7 +62,7 @@ export interface SalesData {
   /** Stats for the range currently selected on the dashboard, including Today, Yesterday, and custom. */
   focus?: RangeStats;
   /** The matching stretch immediately before `focus`, used for the percent change. */
-  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; gross: number; net: number; estimatedProfit?: number; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; gross: number; net: number; estimatedProfit?: number; cardSales?: number; dailyCardSales?: number[]; orders: number; units: number };
   recent: RecentSale[];
   /** Sold listings whose player name has not been looked up yet (picked up on a later load). */
   pendingLookups: number;
@@ -169,6 +176,12 @@ export interface EtsyData {
   /** Merchandise less estimated product cost, shop-wide ads, known platform fees and estimated postage. */
   profit: number | null;
   productProfit?: number;
+  productSales?: number;
+  cardSales?: number;
+  unclassifiedSales?: number;
+  productAdSpend?: number | null;
+  productPlatformFees?: number | null;
+  dailyCardSales?: number[];
   platformFees?: number | null;
   postage?: number;
   /** Etsy Ads and Offsite Ads in this range. Null when the ledger did not load. */
@@ -180,7 +193,7 @@ export interface EtsyData {
   dailyOrders?: number[];
   dailyUnits?: number[];
   dailyProfit?: number[];
-  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; shipping?: number; revenue: number; profit: number | null; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; dailyCardSales?: number[]; cardSales?: number; shipping?: number; revenue: number; profit: number | null; orders: number; units: number };
   recent: EtsyRecentSale[];
 }
 

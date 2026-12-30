@@ -59,8 +59,8 @@ function etsyProfitNote(etsy: EtsyData | null): string | null {
   const margin = etsy.marginPercent == null
     ? ''
     : `${Number.isInteger(etsy.marginPercent) ? etsy.marginPercent : etsy.marginPercent.toFixed(1)}% ${etsy.marginSource === 'product' ? 'product margin' : etsy.marginSource === 'mixed' ? 'mixed margin' : 'default margin'} · `;
-  const ads = etsy.fees == null ? 'ad cost unavailable' : `${money(etsy.fees)} ads`;
-  return `${margin}product profit ${money(etsy.productProfit ?? (etsy.revenue - etsy.itemCost))} · ${ads}${etsy.platformFees != null ? ` · fees ${money(etsy.platformFees)}` : ' · fees unavailable'}${etsy.postage ? ` · postage ${money(etsy.postage)}` : ''}`;
+  const ads = etsy.productAdSpend == null ? 'ad cost unavailable' : `${money(etsy.productAdSpend)} product ads`;
+  return `${margin}product profit ${money(etsy.productProfit ?? (etsy.revenue - etsy.itemCost))} · ${ads}${etsy.productPlatformFees != null ? ` · fees ${money(etsy.productPlatformFees)}` : ' · fees unavailable'}${etsy.postage ? ` · postage ${money(etsy.postage)}` : ''}`;
 }
 
 function ebayAdNote(adFees: number | null | undefined): string {
@@ -391,8 +391,8 @@ export function EbayOverview({adsOnly=false}:{adsOnly?:boolean}) {
               loading={busy}
               section={data?.sales}
               value={stats ? money(stats.summary.net) : null}
-              sub={stats ? `Est. profit ${money(stats.summary.estimatedProfit ?? 0)} · ${ebayAdNote(stats.summary.adFees)}` : null}
-              title="Net proceeds exclude item costs and postage. Estimated profit below additionally subtracts margin-based estimated item costs, using the default for unmatched cards; paid shipping assumed break-even. Actual label costs unavailable."
+              sub={stats ? `Card sales ${money(stats.summary.cardSales ?? 0)} · product profit ${money(stats.summary.estimatedProfit ?? 0)} · ${ebayAdNote(stats.summary.adFees)}` : null}
+              title="Net proceeds exclude item costs and postage. Estimated product profit excludes collectible card and unidentified merchandise. Paid shipping assumed break-even. Actual label costs unavailable."
               delta={ebayNetChange}
               deltaLabel={comparedWith}
               footer={
