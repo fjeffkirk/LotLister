@@ -2,14 +2,14 @@ import { unstable_cache } from "next/cache";
 import { safeQuery } from "@/lib/db";
 import { getAppSettings } from "@/lib/queries/app-settings";
 import { fillDaySeries } from "@/lib/dates";
-import { blendedMarginRate, estimatedNetProfit, freeShippingCostTotal, itemCostFromMargins, salesProfit, FREE_SHIPPING_THRESHOLD_USD, DEFAULT_AVERAGE_FREE_SHIPPING_COST_USD } from "@/lib/profit";
+import { blendedMarginRate, estimatedNetProfit, freeShippingCostTotal, itemCostFromMargins, salesProfit, DEFAULT_AVERAGE_FREE_SHIPPING_COST_USD } from "@/lib/profit";
 import { Prisma, PrismaClient } from "@prisma/client";
 
-/** 1 for each $0-shipping order whose merchandise hit the free-shipping threshold. */
+/** Estimate postage on zero-shipping orders with items, including replacements below the threshold. */
 const freeShippingOrderSql = Prisma.sql`(
   CASE
     WHEN COALESCE("shippingCollected", 0) < 0.01
-     AND (total - COALESCE("shippingCollected", 0) - COALESCE(tax, 0)) >= ${FREE_SHIPPING_THRESHOLD_USD}
+     AND EXISTS (SELECT 1 FROM "OrderLineItem" li WHERE li."orderId" = "Order".id AND li.quantity > 0)
     THEN 1 ELSE 0
   END
 )`;
@@ -71,7 +71,7 @@ export async function getDashboardKpis(
 ): Promise<DashboardKpis> {
   return safeQuery(emptyKpis(marginPercent ?? 35), async (db) => {
     // margin is already resolved by the caller (page-level getAppSettings) — no extra settings fetch needed
-    const margin = (marginPercent ?? 35) / 100;
+    const margin = Math.max(0, Math.min(100, marginPercent ?? 35)) / 100;
     const freeShipEach = Math.max(0, averageFreeShippingCost);
 
     const duration = to.getTime() - from.getTime();
@@ -361,7 +361,7 @@ export async function getTopProducts(
 ): Promise<TopRow[]> {
   return safeQuery([], async (db) => {
     // Caller (page) resolves margin from settings — no extra DB round-trip needed
-    const margin = (marginPercent ?? 35) / 100;
+    const margin = Math.max(0, Math.min(100, marginPercent ?? 35)) / 100;
 
     // Aggregate fully in PostgreSQL — no row fetching into Node memory.
     const orderCol =
@@ -474,13 +474,13 @@ export async function getChartData(
   return safeQuery(
     { revenue: [], orders: [], shipping: [], items: [], profit: [] },
     async (db) => {
-      const margin = (marginPercent ?? 35) / 100;
+      const margin = Math.max(0, Math.min(100, marginPercent ?? 35)) / 100;
       const freeShipEach = Math.max(0, averageFreeShippingCost);
       const [orderRows, lineRows] = await Promise.all([
         // Prisma DateTime is UTC-naive timestamp: interpret as UTC, then NY date.
         db.$queryRaw<{ d: string; revenue: string; orders: bigint; shipping: string; free_ship_orders: bigint }[]>`
           SELECT to_char(("orderDate" AT TIME ZONE 'UTC') AT TIME ZONE 'America/New_York', 'YYYY-MM-DD') AS d,
-                 SUM(total)::text                                        AS revenue,
+                 SUM(total - COALESCE(tax, 0) - COALESCE("shippingCollected", 0))::text AS revenue,
                  COUNT(*)::bigint                                        AS orders,
                  COALESCE(SUM("shippingCollected"), 0)::text            AS shipping,
                  COALESCE(SUM(${freeShippingOrderSql}), 0)::bigint      AS free_ship_orders
@@ -491,7 +491,7 @@ export async function getChartData(
         db.$queryRaw<{ d: string; items: string; profit: string; line_rev: string }[]>`
           SELECT to_char((o."orderDate" AT TIME ZONE 'UTC') AT TIME ZONE 'America/New_York', 'YYYY-MM-DD') AS d,
                  COALESCE(SUM(l.quantity), 0)::text                       AS items,
-                 COALESCE(SUM(l."lineRevenue" * COALESCE(c."marginPercentOverride" / 100.0, ${margin})), 0)::text AS profit,
+                 COALESCE(SUM(l."lineRevenue" * (1 - COALESCE(c."marginPercentOverride" / 100.0, ${margin}))), 0)::text AS profit,
                  COALESCE(SUM(l."lineRevenue"), 0)::text                  AS line_rev
           FROM   "OrderLineItem" l
           JOIN   "Order" o ON o.id = l."orderId"
@@ -500,9 +500,15 @@ export async function getChartData(
             AND  (o."sourceChannel" IS DISTINCT FROM 'draft_orders')
           GROUP BY 1 ORDER BY 1`,
       ]);
-      const revenue  = fillDaySeries(from, to, orderRows.map((r) => ({ name: r.d, value: parseFloat(r.revenue)  || 0 })));
+      const merchandise = fillDaySeries(from, to, orderRows.map((r) => ({ name: r.d, value: parseFloat(r.revenue) || 0 })));
+      const revenue = fillDaySeries(from, to, orderRows.map((r) => ({ name: r.d, value: (parseFloat(r.revenue) || 0) + (parseFloat(r.shipping) || 0) })));
       const shipping = fillDaySeries(from, to, orderRows.map((r) => ({ name: r.d, value: parseFloat(r.shipping) || 0 })));
-      const productProfit = fillDaySeries(from, to, lineRows.map((r) => ({ name: r.d, value: parseFloat(r.profit) || 0 })));
+      const byLineDay = new Map(lineRows.map((r) => [r.d, r]));
+      const productProfit = merchandise.map((r) => {
+        const line = byLineDay.get(r.name);
+        const cost = itemCostFromMargins(r.value, Number(line?.line_rev ?? 0), Number(line?.profit ?? 0), margin);
+        return { name: r.name, value: r.value - cost };
+      });
       const freeShipCost = fillDaySeries(from, to, orderRows.map((r) => ({
         name: r.d,
         value: freeShippingCostTotal(Number(r.free_ship_orders), freeShipEach),
@@ -532,7 +538,7 @@ export async function getAllTopProducts(
   from: Date, to: Date, marginPercent?: number
 ): Promise<TopProductsAll> {
   return safeQuery({ byUnits: [], byRevenue: [], byProfit: [] }, async (db) => {
-    const margin = (marginPercent ?? 35) / 100;
+    const margin = Math.max(0, Math.min(100, marginPercent ?? 35)) / 100;
     const rows = await db.$queryRaw<{
       title: string; sku: string | null;
       units: bigint; revenue: string; profit: string;

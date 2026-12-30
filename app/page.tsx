@@ -32,7 +32,7 @@ const metricValue = (index: number, v: number) => (isMoneyMetric(index) ? money(
 const offset = (day: string, n: number) =>
   new Date(Date.parse(day + 'T00:00Z') + n * 86400000).toISOString().slice(0, 10);
 
-const OVERVIEW_SNAP_PREFIX = 'lotlister.overviewDash.v1:';
+const OVERVIEW_SNAP_PREFIX = 'lotlister.overviewDash.v2:';
 type PartialDash = Partial<DashboardData>;
 
 function readDashSnap(query: string): PartialDash | null {
@@ -62,6 +62,11 @@ type Figures = {
   revenue: number;
   profit: number;
   adSpend?: number;
+  productProfit?: number;
+  itemCost?: number;
+  marketplaceFees?: number | null;
+  postage?: number;
+  defaultCostLines?: number;
 };
 
 function chartData(data: PartialDash | null) {
@@ -70,7 +75,7 @@ function chartData(data: PartialDash | null) {
     const s = data.shopify.data.focus;
     if (s) {
       values.shopify = {
-        now: { ...s, profit: s.net, adSpend: s.adSpend, dailyProfit: s.dailyProfit || [] },
+        now: { ...s, profit: s.net, productProfit: s.revenue - s.shipping - s.itemCost, adSpend: s.adSpend, dailyProfit: s.dailyProfit || [] },
         prior: s.prior && {
           ...s.prior,
           profit: s.prior.net,
@@ -85,11 +90,11 @@ function chartData(data: PartialDash | null) {
       p = data.sales.data.prior;
     if (s) {
       values.ebay = {
-        now: { ...s, revenue: s.gross, profit: s.net, adSpend: s.adFees ?? 0, dailyProfit: s.dailyProfit || [] },
+        now: { ...s, revenue: s.gross, profit: s.estimatedProfit ?? 0, marketplaceFees: s.fees, adSpend: s.adFees ?? 0, dailyProfit: s.dailyProfit || [] },
         prior: p && {
           ...p,
           revenue: p.gross,
-          profit: p.net,
+          profit: p.estimatedProfit ?? 0,
           daily: p.daily || [],
           dailyProfit: p.dailyProfit || [],
         },
@@ -106,6 +111,7 @@ function chartData(data: PartialDash | null) {
         dailyProfit: e.dailyProfit || [],
         revenue: e.revenue + e.shipping,
         profit: e.profit ?? 0,
+        marketplaceFees: e.platformFees,
         adSpend: e.fees ?? 0,
       },
       prior: p && {
@@ -388,7 +394,7 @@ export default function Home() {
   const opsSyncing = loading.length > 0;
   const canShow = !!data && !!included.length;
   const annualProfit =
-    canShow && valid && lastQueryRef.current === query && Number.isFinite(now.sums[3])
+    canShow && !isSyncing && missing.length === 0 && valid && lastQueryRef.current === query && Number.isFinite(now.sums[3])
       ? (now.sums[3] / days) * 365
       : null;
   const loaded = available.length > 0;
@@ -505,13 +511,30 @@ export default function Home() {
             {annualProfit != null && (
               <div className="profit-projection">
                 <div>
-                  <p className="projection-label">Projected yearly profit</p>
+                  <p className="projection-label">Annualized estimated profit</p>
                   <p className="projection-note">
                     {range === '1d' ? 'Today so far × 365' : days === 1 ? 'Selected day × 365' : 'Daily average × 365'}
-                    {' · Projection'}
+                    {' · Run rate, not a forecast'}
                   </p>
                 </div>
                 <p className="projection-amount">{money(annualProfit)}</p>
+              </div>
+            )}
+            {canShow && metric === 3 && (
+              <div className="profit-projection" style={{ display: 'block' }}>
+                <p className="projection-label">Before advertising: {money(now.sums[3] + estAdSpend)}</p>
+                {included.map((id) => {
+                  const f = byStore[id]!.now;
+                  return <p key={id} className="projection-note">
+                    {channels[id]}: {f.productProfit != null ? `product profit ${money(f.productProfit)} · ` : ''}
+                    {f.itemCost != null ? `item cost ${money(f.itemCost)} · ` : ''}
+                    {f.marketplaceFees != null ? `fees ${money(f.marketplaceFees)} · ` : ''}
+                    {f.postage != null && f.postage !== 0 ? `estimated postage ${money(f.postage)} · ` : ''}
+                    ads {money(f.adSpend ?? 0)} · estimated profit {money(f.profit)}
+                    {f.defaultCostLines ? ` · ${f.defaultCostLines} item lines use default margin` : ''}
+                  </p>;
+                })}
+                <p className="projection-note">Ads are period expenses, not per-item charges. Paid shipping is assumed to break even. Actual label costs, Shopify processing fees and card acquisition costs may be unavailable.</p>
               </div>
             )}
             {canShow ? (
@@ -805,7 +828,7 @@ export default function Home() {
           </section>
         </div>
         <p className="fine">
-          Sales include shipping before tax. Est. profit subtracts item cost, fees, shipping, and estimated ad spend.
+          Sales include buyer-paid shipping before tax where available. Est. profit uses configured product margins, known marketplace fees, estimated free postage, and ad spending. Paid shipping is assumed to break even; actual label costs, Shopify processing fees and actual card acquisition costs are not fully included.
           Date filters apply to sales and profit. Open orders and production always show current outstanding work.
         </p>
       </main>

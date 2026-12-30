@@ -10,7 +10,7 @@ import {
   getRecentOrders,
 } from './queries/dashboard';
 import { getAppSettings } from './queries/app-settings';
-import { freeShippingCostTotal, FREE_SHIPPING_THRESHOLD_USD, itemCostFromMargins, salesProfit } from './profit';
+import { freeShippingCostTotal, itemCostFromMargins, salesProfit } from './profit';
 import { shopifyAdminUrl } from './shopify/admin-url';
 import { isShopifyApiReady } from './shopify/config';
 
@@ -58,7 +58,6 @@ async function dailyMetrics(
   dailyAds: { name: string; value: number }[]
 ) {
   const margin = Math.max(0, Math.min(100, marginPercent)) / 100;
-  const threshold = FREE_SHIPPING_THRESHOLD_USD;
   const [orderRows, lineRows] = await Promise.all([
     safeQuery([], (db) => db.$queryRaw<{ d: string; gross: string; merch: string; orders: number; free_ship: number }[]>`
       SELECT to_char(o."orderDate" AT TIME ZONE 'UTC' AT TIME ZONE 'America/New_York', 'YYYY-MM-DD') AS d,
@@ -66,7 +65,7 @@ async function dailyMetrics(
         SUM(o.total - COALESCE(o.tax, 0) - COALESCE(o."shippingCollected", 0))::text AS merch,
         COUNT(*)::int AS orders,
         SUM(CASE WHEN COALESCE(o."shippingCollected", 0) < 0.01
-                  AND (o.total - COALESCE(o.tax, 0) - COALESCE(o."shippingCollected", 0)) >= ${threshold}
+                  AND EXISTS (SELECT 1 FROM "OrderLineItem" li WHERE li."orderId" = o.id AND li.quantity > 0)
                  THEN 1 ELSE 0 END)::int AS free_ship
       FROM "Order" o
       WHERE o."orderDate" >= ${from} AND o."orderDate" <= ${to}

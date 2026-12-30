@@ -221,7 +221,7 @@ export function ShopifySettings() {
             className="mt-1 block w-full"
           />
           <span className="mt-1 block text-[11px] text-surface-500">
-            Subtracted from estimated profit on orders with $0 customer shipping and $100+ merchandise.
+            Estimated postage on orders with items and no customer-paid shipping, including replacements.
           </span>
         </label>
         <label className="text-xs text-surface-400">

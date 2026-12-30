@@ -99,85 +99,162 @@ export function etsySalesProfit(merchandise: number, marginRate: number, adCost:
 
 export interface EtsyMarginLine {
   amount: number;
+  quantity?: number;
   sku?: string | null;
   title?: string | null;
+  options?: string;
 }
 
+type MarginEntry = { key: string; rate: number; sellingPrice?: number; caddySize?: string; combinedCaddy?: boolean; options?: string };
+
 export interface MarginCatalog {
-  bySku: Map<string, number>;
-  titles: { key: string; rate: number }[];
+  bySku: Map<string, MarginEntry>;
+  titles: MarginEntry[];
 }
 
 export function normalizeMatchKey(value: string): string {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-/** Product margin overrides, as rates from 0 to 1. Products left blank are not in the catalog. */
+/** The current combined Caddy has the size in its variant, whereas older marketplace
+ * listing titles put it immediately after the brand. Never match covers, loaded
+ * bundles, refill kits, or the distinct Omega Stacked to a plain Caddy.
+ */
+function caddyIdentity(title: string): { size: string; combined: boolean; options: string } | null {
+  const combined = title.match(/^card caddy daddy trading card supply organizer\s+([–—-])\s+(standard|mini|mega|omega)\s*\/\s*(.+)$/i);
+  if (combined) return { size: combined[2].toLowerCase(), combined: true, options: normalizeMatchKey(combined[3]) };
+  const legacy = title.match(/^(?:original\s+)?card caddy daddy(?:\s+(standard|mini|mega|omega))?[,\s–—-]+(.*)$/i);
+  if (!legacy || /\b(stacked|covers?|refill|loaded|bundle)\b/i.test(title)) return null;
+  // A generic legacy title without a size is not a safe alias.
+  if (!legacy[1]) return null;
+  return { size: legacy[1].toLowerCase(), combined: false, options: normalizeMatchKey(legacy[2].split(/[—–]/).pop() || '') };
+}
+
+/** Catalog entries carry the configured product margin and regular unit price. */
 export function buildMarginCatalog(
-  products: { sku?: string | null; title?: string | null; marginPercent?: number | null }[],
+  products: { sku?: string | null; title?: string | null; marginPercent?: number | null; sellingPrice?: number | null }[],
 ): MarginCatalog {
-  const bySku = new Map<string, number>();
-  const titles: { key: string; rate: number }[] = [];
+  const bySku = new Map<string, MarginEntry>();
+  const titles: MarginEntry[] = [];
   for (const product of products) {
     if (product.marginPercent == null || !Number.isFinite(product.marginPercent)) continue;
-    const rate = product.marginPercent / 100;
-    if (product.sku?.trim()) bySku.set(normalizeMatchKey(product.sku), rate);
-    const title = product.title ? normalizeMatchKey(product.title) : '';
-    if (title) titles.push({ key: title, rate });
+    const key = product.title ? normalizeMatchKey(product.title) : '';
+    const identity = product.title ? caddyIdentity(product.title) : null;
+    const entry: MarginEntry = {
+      key,
+      rate: Math.max(0, Math.min(100, product.marginPercent)) / 100,
+      ...(product.sellingPrice != null && Number.isFinite(product.sellingPrice) && product.sellingPrice > 0 ? { sellingPrice: product.sellingPrice } : {}),
+      ...(identity ? { caddySize: identity.size, combinedCaddy: identity.combined, options: identity.options } : {}),
+    };
+    if (product.sku?.trim()) bySku.set(normalizeMatchKey(product.sku), entry);
+    if (key) titles.push(entry);
   }
   titles.sort((a, b) => b.key.length - a.key.length);
   return { bySku, titles };
 }
 
-export function marginRateForLine(
-  line: { sku?: string | null; title?: string | null },
-  catalog: MarginCatalog,
-  fallbackRate: number,
-): { rate: number; matched: boolean } {
-  const sku = line.sku ? normalizeMatchKey(line.sku) : '';
-  if (sku && catalog.bySku.has(sku)) return { rate: catalog.bySku.get(sku) ?? fallbackRate, matched: true };
-  const title = line.title ? normalizeMatchKey(line.title) : '';
-  if (!title) return { rate: fallbackRate, matched: false };
-  const exact = catalog.titles.find((item) => item.key === title);
-  if (exact) return { rate: exact.rate, matched: true };
-  const contained = catalog.titles.find((item) => item.key.length >= 12 && title.includes(item.key));
-  if (contained) return { rate: contained.rate, matched: true };
-  return { rate: fallbackRate, matched: false };
+/** Avoid selecting a random variant with a different margin. For the combined
+ * Caddy use the explicit option, otherwise matching variants must agree in rate.
+ * A uniquely closest price can identify the reference cost when no option exists.
+ */
+function chooseEntry(entries: MarginEntry[], line: EtsyMarginLine): MarginEntry | undefined {
+  if (!entries.length) return undefined;
+  if (entries.length === 1) return entries[0];
+  const options = normalizeMatchKey(line.options || '');
+  const exactOption = options ? entries.filter((entry) => entry.options === options) : [];
+  const containedOptions = options ? entries.filter((entry) => entry.options && (' ' + options + ' ').includes(' ' + entry.options + ' ')) : [];
+  const longestOption = Math.max(0, ...containedOptions.map((entry) => entry.options?.length ?? 0));
+  const optionMatches = exactOption.length ? exactOption : containedOptions.filter((entry) => entry.options?.length === longestOption);
+  if (optionMatches.length === 1) return optionMatches[0];
+  if (optionMatches.length > 1) entries = optionMatches;
+  if (!entries.every((entry) => entry.rate === entries[0].rate)) return undefined;
+  const unitPrice = line.amount / Math.max(1, line.quantity ?? 1);
+  const ranked = entries.filter((entry) => entry.sellingPrice != null).sort((a, b) => Math.abs(a.sellingPrice! - unitPrice) - Math.abs(b.sellingPrice! - unitPrice));
+  if (ranked.length === 1 || (ranked.length > 1 && Math.abs(ranked[0].sellingPrice! - unitPrice) < Math.abs(ranked[1].sellingPrice! - unitPrice))) return ranked[0];
+  const price = entries.every((entry) => entry.sellingPrice === entries[0].sellingPrice) ? entries[0].sellingPrice : undefined;
+  return { ...entries[0], sellingPrice: price };
 }
 
-/**
- * Item sales times each line's product margin, otherwise the default margin, then minus ads.
- * A 60% product margin on a $39.55 item minus $8.24 ads is $15.49, not the default-margin result.
+export function marginRateForLine(
+  line: EtsyMarginLine,
+  catalog: MarginCatalog,
+  fallbackRate: number,
+): { rate: number; matched: boolean; sellingPrice?: number } {
+  const result = (entry: MarginEntry | undefined) => entry ? { rate: entry.rate, matched: true, sellingPrice: entry.sellingPrice } : { rate: fallbackRate, matched: false };
+  const sku = line.sku ? normalizeMatchKey(line.sku) : '';
+  if (sku && catalog.bySku.has(sku)) return result(catalog.bySku.get(sku));
+  const title = line.title ? normalizeMatchKey(line.title) : '';
+  if (!title) return result(undefined);
+  const exact = catalog.titles.filter((item) => item.key === title);
+  if (exact.length) return result(chooseEntry(exact, line));
+  const identity = line.title ? caddyIdentity(line.title) : null;
+  if (identity) {
+    const sameSize = catalog.titles.filter((item) => item.caddySize === identity.size);
+    const combined = sameSize.filter((item) => item.combinedCaddy);
+    // Current combined product supersedes old stand-alone Caddy titles on other marketplaces.
+    if (combined.length || sameSize.length) return result(chooseEntry(combined.length ? combined : sameSize, line));
+  }
+  const contained = catalog.titles.filter((item) => item.key.length >= 12 && (' ' + title + ' ').includes(' ' + item.key + ' '));
+  const longest = contained[0]?.key.length;
+  return result(chooseEntry(contained.filter((item) => item.key.length === longest), line));
+}
+
+/** Estimate original product cost independently from net merchandise revenue.
+ * Ads are shop-wide expense for the selected range, not a cost assigned to a particular sale.
  */
+export function marketplaceItemCost(line: EtsyMarginLine, catalog: MarginCatalog, fallbackRate: number) {
+  const found = marginRateForLine(line, catalog, fallbackRate);
+  const quantity = Math.max(1, line.quantity ?? 1);
+  const reference = found.sellingPrice != null ? found.sellingPrice * quantity : Math.max(0, line.amount);
+  return { cost: reference * (1 - found.rate), matched: found.matched };
+}
+
 export function etsyRangeProfit(
-  receipts: { merchandise: number; lines: EtsyMarginLine[] }[],
+  receipts: { merchandise: number; lines: EtsyMarginLine[]; shipping?: number }[],
   catalog: MarginCatalog,
   fallbackRate: number,
   adCost: number,
-): { profit: number; itemCost: number; marginPercent: number; marginSource: 'product' | 'default' | 'mixed' } {
+  platformFees = 0,
+  averageFreeShippingCost = 0,
+): { profit: number; productProfit: number; itemCost: number; postage: number; marginPercent: number; marginSource: 'product' | 'default' | 'mixed' } {
   let merchandise = 0;
-  let gross = 0;
+  let cost = 0;
+  let postage = 0;
   let matched = false;
   let unmatched = false;
   for (const receipt of receipts) {
     const base = Math.max(0, receipt.merchandise);
-    if (base === 0) continue;
     merchandise += base;
     const priced = receipt.lines.filter((line) => line.amount > 0);
     const source = priced.length > 0 ? priced : [{ amount: base, sku: receipt.lines[0]?.sku, title: receipt.lines[0]?.title }];
-    const sum = source.reduce((total, line) => total + line.amount, 0) || base;
     for (const line of source) {
-      const found = marginRateForLine(line, catalog, fallbackRate);
-      gross += base * (line.amount / sum) * found.rate;
+      const found = marketplaceItemCost(line, catalog, fallbackRate);
+      cost += found.cost;
       if (found.matched) matched = true;
       else unmatched = true;
     }
+    // Buyer-paid postage is assumed break-even until matched label data is available.
+    if (receipt.shipping != null && receipt.shipping < 0.01 && receipt.lines.length) postage += Math.max(0, averageFreeShippingCost);
   }
-  const itemCost = Math.round((merchandise - gross) * 100) / 100;
-  const profit = Math.round((gross - adCost) * 100) / 100;
-  const marginPercent = merchandise > 0 ? Math.round((gross / merchandise) * 1000) / 10 : Math.round(fallbackRate * 1000) / 10;
+  const round = (n: number) => Math.round((n + Number.EPSILON) * 100) / 100;
+  const itemCost = round(cost);
+  const productProfit = round(merchandise - itemCost);
+  const profit = round(productProfit - adCost - platformFees - postage);
+  const marginPercent = merchandise > 0 ? Math.round((productProfit / merchandise) * 1000) / 10 : Math.round(fallbackRate * 1000) / 10;
   const marginSource = matched && unmatched ? 'mixed' : matched ? 'product' : 'default';
-  return { profit, itemCost, marginPercent, marginSource };
+  return { profit, productProfit, itemCost, postage: round(postage), marginPercent, marginSource };
+}
+
+/** Non-ad fee debits/credits; do not treat sales, deposits, taxes or ad charges as fees. */
+const ETSY_PLATFORM_FEE = /^(?:transaction_fee|shipping_transaction_fee|payment_processing_fee|processing_fee|listing_fee|renew_sold|renew_expired|auto_renew_sold)(?:_refund|_credit)?$/i;
+export function etsyPlatformCost(entries: { amount?: number; ledger_type?: string }[]): number {
+  let total = 0;
+  for (const entry of entries) {
+    if (!ETSY_PLATFORM_FEE.test(entry.ledger_type ?? '')) continue;
+    const amount = Number(entry.amount);
+    if (Number.isFinite(amount)) total -= amount / 100;
+  }
+  return Math.round(total * 100) / 100;
 }
 
 export function etsyMoney(value: { amount?: number; divisor?: number } | null | undefined): number {

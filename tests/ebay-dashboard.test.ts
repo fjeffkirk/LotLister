@@ -5,6 +5,8 @@ const NOW = Date.parse('2026-09-28T18:00:00.000Z');
 
 const prismaMock = {
   ebayConnection: { findUnique: vi.fn() },
+  appSetting: { findFirst: vi.fn(async () => ({ defaultMarginPercent: 50 })) },
+  catalogItem: { findMany: vi.fn(async () => []) },
   cardItem: { findMany: vi.fn() },
   ebayItemPlayer: { findMany: vi.fn(), upsert: vi.fn() },
 };
@@ -139,7 +141,7 @@ describe('getDashboardData', () => {
     if (data.sales.status !== 'ok') throw new Error('sales not ok');
     const { ranges, recent, pendingLookups } = data.sales.data;
 
-    expect(ranges['7'].summary).toMatchObject({ gross: 24, fees: 2, net: 22, orders: 1, units: 1, avgItemPrice: 20 });
+    expect(ranges['7'].summary).toMatchObject({ gross: 24, fees: 2, net: 22, estimatedProfit: 8, itemCost: 10, defaultCostLines: 1, orders: 1, units: 1, avgItemPrice: 20 });
     expect(ranges['30'].summary).toMatchObject({ gross: 88, fees: 4, net: 84, orders: 2, units: 4, avgItemPrice: 20 });
     expect(ranges['90'].summary).toMatchObject({ gross: 122, fees: 6, refunds: 5, net: 111, orders: 3, units: 5 });
     expect(ranges['7'].summary.daily).toHaveLength(7);
@@ -165,6 +167,23 @@ describe('getDashboardData', () => {
       data: { orders: 2, units: 4, overdue: 1, nextShipBy: iso(-2) },
     });
     expect(data.listings).toEqual({ status: 'ok', data: { count: 2, value: 22.5, watchers: 3, scheduled: 4 } });
+  });
+
+  it('uses pre-tax sales and a margin-adjusted profit instead of net proceeds', async () => {
+    const sale = order('today-card', 0.1, [{ itemId: '101', cost: 400 }], {
+      pricingSummary: { priceSubtotal: { value: '400' }, deliveryCost: { value: '6' } },
+      totalFeeBasisAmount: { value: '439.99' },
+      totalMarketplaceFee: { value: '56' },
+    });
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const value = String(url);
+      if (value.includes('sell/finances')) return jsonResponse(200, { transactions: [{ feeType: 'AD_FEE', bookingEntry: 'DEBIT', amount: { value: '5', currency: 'USD' } }], total: 1 });
+      if (value.includes('orderfulfillmentstatus')) return jsonResponse(200, { orders: [], total: 0 });
+      return jsonResponse(200, { orders: [sale], total: 1 });
+    }));
+    const data = await getDashboardData('u1', 0, { from: new Date(NOW - 6 * 3600000), to: new Date(NOW), key: '1d' });
+    if (data.sales.status !== 'ok') throw new Error('sales not ok');
+    expect(data.sales.data.focus?.summary).toMatchObject({ gross: 406, net: 345, estimatedProfit: 139, itemCost: 200, defaultCostLines: 1, fees: 56, adFees: 5 });
   });
 
   it('asks for a reconnect when the token lacks the orders scope, but still shows listings', async () => {

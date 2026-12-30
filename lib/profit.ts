@@ -1,5 +1,5 @@
 /** Merchandise total at or above this (excl. customer-paid shipping) qualifies for free shipping. */
-export const FREE_SHIPPING_THRESHOLD_USD = 100;
+export const FREE_SHIPPING_THRESHOLD_USD = 99;
 /** Fallback when Settings has no value yet. The dashboard must use AppSetting when present. */
 export const DEFAULT_AVERAGE_FREE_SHIPPING_COST_USD = 15;
 
@@ -48,6 +48,8 @@ export function salesProfit(merchandise: number, itemCost: number, adSpend: numb
  * Item cost from LotLister margins, applied to merchandise.
  * marginWeightedCost is the sum of each line's price times (1 − that product's margin).
  * When a product has its own margin, that rate is used. Otherwise the account default is used.
+ * Line revenue is original unit price × remaining quantity, before discounts: a discount
+ * reduces revenue, never the manufacturing cost. This includes free replacements.
  */
 export function itemCostFromMargins(
   merchandise: number,
@@ -56,7 +58,7 @@ export function itemCostFromMargins(
   fallbackMarginRate: number,
 ): number {
   const raw = lineRevenue > 0
-    ? merchandise * (marginWeightedCost / lineRevenue)
+    ? marginWeightedCost
     : merchandise * (1 - fallbackMarginRate);
   return round2(raw);
 }

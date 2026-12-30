@@ -9,6 +9,7 @@ import { readOrderOptions } from './ebay-variants';
  */
 
 import prisma from './prisma';
+import { buildMarginCatalog, marketplaceItemCost, type MarginCatalog } from './etsy-listing';
 import {
   decodeXml,
   EbayCredentials,
@@ -111,6 +112,7 @@ function applyAdFees(summary: SalesSummary, adFees: number | null) {
   summary.adFees = adFees;
   if (adFees != null) {
     summary.net = round2(summary.net - adFees);
+    if (summary.estimatedProfit != null) summary.estimatedProfit = round2(summary.estimatedProfit - adFees);
     if (summary.dailyProfit && summary.dailyProfit.length > 0 && adFees !== 0) {
       const perDay = adFees / summary.dailyProfit.length;
       summary.dailyProfit = summary.dailyProfit.map((v) => round2(v - perDay));
@@ -181,10 +183,34 @@ function isCountableSale(order: Order): boolean {
 }
 
 function orderGross(order: Order): number {
-  const basis = amount(order.totalFeeBasisAmount);
-  if (basis > 0) return basis;
   const pricing = order.pricingSummary;
-  return amount(pricing?.priceSubtotal) + amount(pricing?.deliveryCost) - Math.abs(amount(pricing?.priceDiscount));
+  // The fee basis may include marketplace-collected tax. Prefer actual item and shipping values.
+  if (pricing?.priceSubtotal?.value != null) return amount(pricing.priceSubtotal) + amount(pricing.deliveryCost) - Math.abs(amount(pricing.priceDiscount));
+  return amount(order.totalFeeBasisAmount);
+}
+
+/** Buyer-paid postage is neutral in this estimate; actual label costs and actual
+ * card acquisition costs are not known. Unmatched items use the configured default.
+ * Preserve net proceeds separately; never label them profit.
+ */
+function orderMarginCost(order: Order, catalog: MarginCatalog, fallbackRate: number) {
+  const lines = (order.lineItems ?? []).map((line) => ({
+    amount: amount(line.lineItemCost),
+    quantity: line.quantity ?? 1,
+    sku: line.sku,
+    title: line.title,
+    options: line.variationAspects?.map((option) => option.value).join(' ') || '',
+  }));
+  const lineTotal = lines.reduce((sum, line) => sum + line.amount, 0);
+  const merchandise = order.pricingSummary?.priceSubtotal?.value != null
+    ? amount(order.pricingSummary.priceSubtotal) - Math.abs(amount(order.pricingSummary.priceDiscount))
+    : lineTotal;
+  const costs = lines.map((line) => marketplaceItemCost(line, catalog, fallbackRate));
+  return {
+    merchandise,
+    itemCost: costs.reduce((sum, line) => sum + line.cost, 0),
+    defaultCostLines: costs.filter((line) => !line.matched).length,
+  };
 }
 
 function orderRefunds(order: Order): number {
@@ -446,12 +472,15 @@ function buildRangeStats(
   days: number,
   now: number,
   tzOffsetMinutes: number,
-  players: Map<string, string | null>
+  players: Map<string, string | null>,
+  catalog: MarginCatalog,
+  fallbackRate: number
 ): RangeStats {
   const since = now - days * DAY_MS;
   const today = localDay(now, tzOffsetMinutes);
   const daily = new Array<number>(days).fill(0);
   let gross = 0;
+  let itemCost = 0, estimatedProfit = 0, defaultCostLines = 0;
   let fees = 0;
   let refunds = 0;
   let orderCount = 0;
@@ -466,6 +495,9 @@ function buildRangeStats(
 
     const orderGrossValue = orderGross(order);
     gross += orderGrossValue;
+    const cost = orderMarginCost(order, catalog, fallbackRate);
+    itemCost += cost.itemCost; defaultCostLines += cost.defaultCostLines;
+    estimatedProfit += cost.merchandise - cost.itemCost - amount(order.totalMarketplaceFee) - orderRefunds(order);
     fees += amount(order.totalMarketplaceFee);
     refunds += orderRefunds(order);
     orderCount += 1;
@@ -501,6 +533,9 @@ function buildRangeStats(
     summary: {
       gross: round2(gross),
       net: round2(gross - fees - refunds),
+      estimatedProfit: round2(estimatedProfit),
+      itemCost: round2(itemCost),
+      defaultCostLines,
       fees: round2(fees),
       adFees: null,
       refunds: round2(refunds),
@@ -526,7 +561,9 @@ function buildWindowStats(
   orders: Order[],
   from: Date,
   to: Date,
-  players: Map<string, string | null>
+  players: Map<string, string | null>,
+  catalog: MarginCatalog,
+  fallbackRate: number
 ): RangeStats {
   const fromMs = from.getTime();
   const toMs = to.getTime();
@@ -535,6 +572,7 @@ function buildWindowStats(
   const daily = new Array<number>(days).fill(0);
   const dailyOrders = daily.slice(), dailyUnits = daily.slice(), dailyProfit = daily.slice();
   let gross = 0;
+  let itemCost = 0, estimatedProfit = 0, defaultCostLines = 0;
   let fees = 0;
   let refunds = 0;
   let orderCount = 0;
@@ -551,6 +589,10 @@ function buildWindowStats(
     const orderFee = amount(order.totalMarketplaceFee);
     const orderRefund = orderRefunds(order);
     gross += orderGrossValue;
+    const cost = orderMarginCost(order, catalog, fallbackRate);
+    const profit = cost.merchandise - cost.itemCost - orderFee - orderRefund;
+    itemCost += cost.itemCost; defaultCostLines += cost.defaultCostLines;
+    estimatedProfit += profit;
     fees += orderFee;
     refunds += orderRefund;
     orderCount += 1;
@@ -560,7 +602,7 @@ function buildWindowStats(
       daily[bucket] += orderGrossValue;
       dailyOrders[bucket]++;
       dailyUnits[bucket] += (order.lineItems||[]).reduce((sum,line)=>sum+(line.quantity??1),0);
-      dailyProfit[bucket] += orderGrossValue - orderFee - orderRefund;
+      dailyProfit[bucket] += profit;
     }
 
     for (const line of order.lineItems ?? []) {
@@ -590,6 +632,9 @@ function buildWindowStats(
     summary: {
       gross: round2(gross),
       net: round2(gross - fees - refunds),
+      estimatedProfit: round2(estimatedProfit),
+      itemCost: round2(itemCost),
+      defaultCostLines,
       fees: round2(fees),
       adFees: null,
       refunds: round2(refunds),
@@ -655,11 +700,15 @@ async function fetchSales(
     : now - longest * DAY_MS;
   const since = new Date(sinceMs).toISOString();
 
-  const [rawOrders, currentAds, priorAds] = await Promise.all([
+  const [rawOrders, currentAds, priorAds, settings, products] = await Promise.all([
     fetchOrders(accessToken, `creationdate:%5B${since}..%5D`),
     window ? fetchPromotedAdFees(accessToken, window.from, window.to) : Promise.resolve(null),
     window && comparison ? fetchPromotedAdFees(accessToken, comparison.prevFrom, comparison.prevTo) : Promise.resolve(0),
+    prisma.appSetting.findFirst({ select: { defaultMarginPercent: true } }),
+    prisma.catalogItem.findMany({ where: { type: "product", status: "active" }, select: { sku: true, title: true, marginPercentOverride: true, sellingPrice: true } }),
   ]);
+  const fallbackRate = Math.max(0, Math.min(100, settings?.defaultMarginPercent ?? 35)) / 100;
+  const catalog = buildMarginCatalog(products.map((product) => ({ sku: product.sku, title: product.title, marginPercent: product.marginPercentOverride, sellingPrice: product.sellingPrice == null ? null : Number(product.sellingPrice) })));
   const orders = rawOrders.filter(isCountableSale);
 
   const itemIds = orders.flatMap((order) =>
@@ -673,15 +722,15 @@ async function fetchSales(
     Boolean(options?.deferPlayerLookups)
   );
 
-  const focus = window ? buildWindowStats(orders, window.from, window.to, players) : null;
+  const focus = window ? buildWindowStats(orders, window.from, window.to, players, catalog, fallbackRate) : null;
   const ranges = focus
     ? ({ '7': focus, '30': focus, '90': focus } as SalesData['ranges'])
     : (Object.fromEntries(
-        DASHBOARD_RANGES.map((days) => [String(days), buildRangeStats(orders, days, now, tzOffsetMinutes, players)])
+        DASHBOARD_RANGES.map((days) => [String(days), buildRangeStats(orders, days, now, tzOffsetMinutes, players, catalog, fallbackRate)])
       ) as SalesData['ranges']);
 
   const selectedFocus = focus ?? ranges['30'];
-  const priorStats = comparison ? buildWindowStats(orders, comparison.prevFrom, comparison.prevTo, players) : null;
+  const priorStats = comparison ? buildWindowStats(orders, comparison.prevFrom, comparison.prevTo, players, catalog, fallbackRate) : null;
   if (window) {
     applyAdFees(selectedFocus.summary, currentAds);
     if (priorStats && priorAds != null) applyAdFees(priorStats.summary, priorAds);
@@ -694,6 +743,7 @@ async function fetchSales(
         dailyProfit: priorStats.summary.dailyProfit,
         gross: priorStats.summary.gross,
         net: priorStats.summary.net,
+        estimatedProfit: priorStats.summary.estimatedProfit,
         orders: priorStats.summary.orders,
         units: priorStats.summary.units,
       }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildMarginCatalog, etsyAdCost, etsyErrorText, etsyRangeProfit, etsySalesProfit, etsyTags, etsyTitle, plainDescription, shopFromEtsyPayload, whenMadeFromYear } from '../lib/etsy-listing';
+import { buildMarginCatalog, etsyAdCost, etsyPlatformCost, etsyErrorText, etsyRangeProfit, etsySalesProfit, etsyTags, etsyTitle, plainDescription, shopFromEtsyPayload, whenMadeFromYear } from '../lib/etsy-listing';
 
 describe('etsy listing fields', () => {
   it('maps a card year onto an Etsy era', () => {
@@ -72,6 +72,43 @@ describe('etsy listing fields', () => {
     expect(atProduct.marginPercent).toBe(60);
     expect(atProduct.marginSource).toBe('product');
     expect(atProduct.itemCost).toBe(15.82);
+  });
+
+  it('uses the current combined MINI margin for an old Etsy listing, and separates period ads from product profit', () => {
+    const catalog = buildMarginCatalog([
+      { title: 'Card Caddy Daddy Mini, Compact Trading Card Supply Organizer — Black', marginPercent: 50, sellingPrice: 17.99 },
+      { title: 'Card Caddy Daddy Trading Card Supply Organizer — MINI / Black', marginPercent: 65, sellingPrice: 17.99 },
+      { title: 'Card Caddy Daddy Trading Card Supply Organizer — MINI / Red, Black, White', marginPercent: 65, sellingPrice: 19.99 },
+      { title: 'Card Caddy Daddy Trading Card Supply Organizer — MEGA / Black', marginPercent: 70, sellingPrice: 29.99 },
+    ]);
+    const result = etsyRangeProfit([{ merchandise: 16.19, shipping: 8.69, lines: [{
+      title: 'Original Card Caddy Daddy MINI- Trading Card Organizer Holder for Top Loaders, Sleeves, Card Savers',
+      amount: 16.19, quantity: 1, options: 'Black',
+    }] }], catalog, .5, 7.38);
+    expect(result).toMatchObject({ itemCost: 6.30, productProfit: 9.89, profit: 2.51, marginSource: 'product', postage: 0 });
+  });
+
+  it('does not confuse Omega Stacked, covers or loaded bundles with the combined Caddy', () => {
+    const catalog = buildMarginCatalog([
+      { title: 'Card Caddy Daddy Trading Card Supply Organizer — OMEGA / Black', marginPercent: 65, sellingPrice: 37.99 },
+    ]);
+    for (const title of ['Card Caddy Daddy OMEGA Stacked', 'Card Caddy Daddy OMEGA Covers', 'Loaded Card Caddy Daddy OMEGA Bundle']) {
+      expect(etsyRangeProfit([{ merchandise: 15, lines: [{ title, amount: 15 }] }], catalog, .5, 0).marginSource).toBe('default');
+    }
+  });
+
+  it('does not treat listing proceeds, taxes, deposits, ads, or label charges as non-ad platform fees', () => {
+    expect(etsyPlatformCost([
+      { amount: 2000, ledger_type: 'transaction' },
+      { amount: -125, ledger_type: 'transaction_fee' },
+      { amount: -60, ledger_type: 'processing_fee' },
+      { amount: -20, ledger_type: 'renew_sold' },
+      { amount: 25, ledger_type: 'transaction_fee_refund' },
+      { amount: -600, ledger_type: 'shipping_label' },
+      { amount: -738, ledger_type: 'prolist' },
+      { amount: -120, ledger_type: 'sales_tax' },
+      { amount: -500, ledger_type: 'DISBURSE2' },
+    ])).toBe(1.80);
   });
 
   it('turns a description template into plain text and keeps the Etsy error', () => {

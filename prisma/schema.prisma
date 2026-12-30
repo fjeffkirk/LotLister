@@ -351,7 +351,7 @@ model AppSetting {
   pollingIntervalMinutes     Int       @default(10)
   lowStockDefaultThreshold   Int       @default(5)
   defaultReorderQuantity     Int       @default(1)
-  /// Postage assumed on each $0-shipping order that hit the $100 free-shipping threshold.
+  /// Estimated postage for zero-shipping orders containing items, including replacements.
   averageFreeShippingCost    Float     @default(15)
   /// Unused — past-due uses Shopify FulfillmentOrder.fulfillBy.
   fulfillmentDueHours        Int       @default(24)

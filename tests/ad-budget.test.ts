@@ -36,7 +36,8 @@ describe('sales profit', () => {
 
   it('prices item cost from LotLister margins, including a product override', () => {
     expect(itemCostFromMargins(100, 100, 65, 0.35)).toBe(65);
-    expect(itemCostFromMargins(80, 100, 65, 0.35)).toBe(52);
+    expect(itemCostFromMargins(80, 100, 65, 0.35)).toBe(65);
     expect(itemCostFromMargins(100, 0, 0, 0.35)).toBe(65);
+    expect(itemCostFromMargins(0, 100, 65, 0.35)).toBe(65);
   });
 });

@@ -60,7 +60,7 @@ function etsyProfitNote(etsy: EtsyData | null): string | null {
     ? ''
     : `${Number.isInteger(etsy.marginPercent) ? etsy.marginPercent : etsy.marginPercent.toFixed(1)}% ${etsy.marginSource === 'product' ? 'product margin' : etsy.marginSource === 'mixed' ? 'mixed margin' : 'default margin'} · `;
   const ads = etsy.fees == null ? 'ad cost unavailable' : `${money(etsy.fees)} ads`;
-  return `${margin}after ${money(etsy.itemCost)} item cost · ${ads}`;
+  return `${margin}product profit ${money(etsy.productProfit ?? (etsy.revenue - etsy.itemCost))} · ${ads}${etsy.platformFees != null ? ` · fees ${money(etsy.platformFees)}` : ' · fees unavailable'}${etsy.postage ? ` · postage ${money(etsy.postage)}` : ''}`;
 }
 
 function ebayAdNote(adFees: number | null | undefined): string {
@@ -70,7 +70,7 @@ function ebayAdNote(adFees: number | null | undefined): string {
 
 function shopifyProfitNote(range: ShopifyRangeStats): string {
   const postage = range.postage > 0 ? `, ${money(range.postage)} postage` : '';
-  return `after ${money(range.shipping)} shipping, ${money(range.adSpend)} ads, ${money(range.itemCost)} item cost${postage}`;
+  return `after ${money(range.adSpend)} manual ads, ${money(range.itemCost)} item cost${postage}; paid shipping assumed break-even`;
 }
 
 const YEAR_DAYS = 365;
@@ -243,14 +243,14 @@ export function EbayOverview({adsOnly=false}:{adsOnly?:boolean}) {
   const showEbayConnect = Boolean(data && data.state !== 'ok' && !shopifyReady && (channel === 'ebay' || channel === 'all'));
 
   const combinedSales = (stats?.summary.gross ?? 0) + (shopRange?.revenue ?? 0) + (etsyReady&&etsy ? etsy.revenue + etsy.shipping : 0);
-  const combinedNet = (stats?.summary.net ?? 0) + (shopRange?.net ?? 0) + (etsyReady && etsy?.profit != null ? etsy.profit : 0);
+  const combinedNet = (stats?.summary.estimatedProfit ?? 0) + (shopRange?.net ?? 0) + (etsyReady && etsy?.profit != null ? etsy.profit : 0);
   const allSalesChange = periodChange(
     combinedSales,
     (ebayPrior?.gross ?? 0) + (shopRange?.prior?.revenue ?? 0) + (etsy?.prior?.revenue ?? 0)+(etsy?.prior?.shipping??0)
   );
   const allNetChange = periodChange(
     combinedNet,
-    (ebayPrior?.net ?? 0) + (shopRange?.prior?.net ?? 0) + (etsy?.prior?.profit ?? 0)
+    (ebayPrior?.estimatedProfit ?? 0) + (shopRange?.prior?.net ?? 0) + (etsy?.prior?.profit ?? 0)
   );
   const combinedOrders = (stats?.summary.orders ?? 0) + (shopRange?.orders ?? 0) + (etsyReady ? etsy?.orders ?? 0 : 0);
   const combinedUnits = (stats?.summary.units ?? 0) + (shopRange?.units ?? 0) + (etsyReady ? etsy?.units ?? 0 : 0);
@@ -391,8 +391,8 @@ export function EbayOverview({adsOnly=false}:{adsOnly?:boolean}) {
               loading={busy}
               section={data?.sales}
               value={stats ? money(stats.summary.net) : null}
-              sub={stats ? ebayAdNote(stats.summary.adFees) : null}
-              title="Sales minus eBay fees, refunds, and promoted listing ad cost. The ad cost on this card is the promoted listing charge for the range."
+              sub={stats ? `Est. profit ${money(stats.summary.estimatedProfit ?? 0)} · ${ebayAdNote(stats.summary.adFees)}` : null}
+              title="Net proceeds exclude item costs and postage. Estimated profit below additionally subtracts margin-based estimated item costs, using the default for unmatched cards; paid shipping assumed break-even. Actual label costs unavailable."
               delta={ebayNetChange}
               deltaLabel={comparedWith}
               footer={
@@ -467,7 +467,7 @@ export function EbayOverview({adsOnly=false}:{adsOnly?:boolean}) {
               section={data?.etsy?.status === 'error' ? data.etsy : { status: 'ok', data: true }}
               value={etsy ? (etsy.profit != null ? money(etsy.profit) : '—') : null}
               sub={etsyProfitNote(etsy)}
-              title="Item sales times the product margin, or the default margin in settings when that product has no override, minus Etsy ads. Shipping is not included. Etsy transaction and payment-processing fees are not included."
+              title="Net item revenue minus estimated production cost using the configured margin, known Etsy fees, estimated free postage and shop-wide advertising in this period. Paid shipping is assumed break-even."
               delta={etsyProfitChange}
               deltaLabel={comparedWith}
             />
@@ -543,7 +543,7 @@ export function EbayOverview({adsOnly=false}:{adsOnly?:boolean}) {
               section={data?.shopify}
               value={shopRange ? money(shopRange.net) : null}
               sub={shopRange ? shopifyProfitNote(shopRange) : null}
-              title="Sales minus shipping, minus Shopify ad spend, minus item cost from the margin set in LotLister, minus postage on free-shipping orders."
+              title="Net item sales minus margin-estimated original product costs, manual ads and estimated postage on zero-shipping orders. Buyer-paid postage assumed break-even; actual processing fees unavailable."
               delta={shopRange?.change?.net}
               deltaLabel={comparedWith}
               footer={

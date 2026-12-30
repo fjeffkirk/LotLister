@@ -11,6 +11,10 @@ export interface SalesSummary {
   gross: number;
   /** gross minus eBay marketplace fees, promoted-listing ad cost, and refunds. */
   net: number;
+  /** Merchandise less margin-estimated cost, marketplace fees, refunds and known ads. */
+  estimatedProfit?: number;
+  itemCost?: number;
+  defaultCostLines?: number;
   fees: number;
   /** Promoted listing charges in this range. Null when eBay did not return the finances ledger. */
   adFees: number | null;
@@ -51,7 +55,7 @@ export interface SalesData {
   /** Stats for the range currently selected on the dashboard, including Today, Yesterday, and custom. */
   focus?: RangeStats;
   /** The matching stretch immediately before `focus`, used for the percent change. */
-  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; gross: number; net: number; orders: number; units: number };
+  prior?: { daily?: number[]; dailyOrders?: number[]; dailyUnits?: number[]; dailyProfit?: number[]; gross: number; net: number; estimatedProfit?: number; orders: number; units: number };
   recent: RecentSale[];
   /** Sold listings whose player name has not been looked up yet (picked up on a later load). */
   pendingLookups: number;
@@ -162,8 +166,11 @@ export interface EtsyData {
   marginPercent: number | null;
   /** Product overrides, the settings default, or a mix of both. */
   marginSource: 'product' | 'default' | 'mixed' | null;
-  /** Merchandise minus item cost minus Etsy ads. Null only when the shop is not connected. */
+  /** Merchandise less estimated product cost, shop-wide ads, known platform fees and estimated postage. */
   profit: number | null;
+  productProfit?: number;
+  platformFees?: number | null;
+  postage?: number;
   /** Etsy Ads and Offsite Ads in this range. Null when the ledger did not load. */
   fees: number | null;
   orders: number;
